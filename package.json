@@ -1,0 +1,27 @@
+{
+  "name": "fumenlive",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "吹奏楽のための楽譜ビューア（MusicXML表示・パート譜・移調・再生・OMR）",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tonejs/midi": "^2.0.28",
+    "fflate": "^0.8.3",
+    "pdfjs-dist": "^6.5.438",
+    "smplr": "^1.3.0",
+    "verovio": "^6.4.1"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

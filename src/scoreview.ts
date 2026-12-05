@@ -1,0 +1,324 @@
+// Verovio を使った楽譜表示（画面幅に合わせた再レイアウト、ページめくり／スクロール）
+import { VerovioToolkit } from 'verovio/esm';
+
+export type ViewMode = 'page' | 'scroll';
+
+type VerovioModule = Awaited<ReturnType<(typeof import('verovio/wasm'))['default']>>;
+type VrvOptions = Parameters<VerovioToolkit['setOptions']>[0];
+let modPromise: Promise<VerovioModule> | undefined;
+let tkPromise: Promise<VerovioToolkit> | undefined;
+// 8MB ほどある WASM 本体は別チャンクにして遅延読み込み
+const getModule = () => (modPromise ??= import('verovio/wasm').then((m) => m.default()));
+export function getToolkit(): Promise<VerovioToolkit> {
+  if (!tkPromise) tkPromise = getModule().then((m) => new VerovioToolkit(m));
+  return tkPromise;
+}
+/** 同じ WASM モジュールを使う別の toolkit（再生用データ・印刷用） */
+export async function newToolkit(): Promise<VerovioToolkit> {
+  return new VerovioToolkit(await getModule());
+}
+
+export interface ViewOptions {
+  mode: ViewMode;
+  zoom: number; // Verovio scale (%)
+  transpose: string; // Verovio transpose（例 "+2", "-3", "" ）
+  sounding: boolean; // 実音表示
+  spread: 'auto' | 'one' | 'two';
+  mnum: boolean; // すべての小節に小節番号
+}
+
+export class ScoreView {
+  tk!: VerovioToolkit;
+  el: HTMLElement;
+  opts: ViewOptions;
+  data = '';
+  page = 1; // ページモード：表示中の先頭ページ
+  pageCount = 0;
+  private pageEls: HTMLElement[] = [];
+  private observer?: IntersectionObserver;
+  private highlighted = new Set<string>();
+  private curMeasure?: string;
+  private selected?: string;
+  onPageChange?: () => void;
+  onRendered?: () => void;
+
+  constructor(el: HTMLElement, opts: ViewOptions) {
+    this.el = el;
+    this.opts = opts;
+  }
+
+  async init() {
+    this.tk = await getToolkit();
+  }
+
+  get columns(): number {
+    if (this.opts.mode !== 'page') return 1;
+    if (this.opts.spread === 'one') return 1;
+    if (this.opts.spread === 'two') return 2;
+    const r = this.el.getBoundingClientRect();
+    return r.width > r.height * 1.25 && r.width > 900 ? 2 : 1;
+  }
+
+  private verovioOptions(): VrvOptions {
+    const rect = this.el.getBoundingClientRect();
+    const cols = this.columns;
+    const scale = this.opts.zoom;
+    const w = Math.max(300, (rect.width - 16 * cols) / cols);
+    const h = Math.max(300, rect.height - 16);
+    return {
+      scale,
+      pageWidth: Math.round((w * 100) / scale),
+      pageHeight: Math.round((h * 100) / scale),
+      pageMarginLeft: 90,
+      pageMarginRight: 40,
+      pageMarginTop: 40,
+      pageMarginBottom: 40,
+      adjustPageHeight: this.opts.mode === 'scroll',
+      breaks: 'auto',
+      header: 'auto',
+      footer: 'none',
+      svgHtml5: false,
+      svgViewBox: false,
+      transpose: this.opts.transpose,
+      transposeToSoundingPitch: this.opts.sounding,
+      justifyVertically: this.opts.mode === 'page',
+      spacingSystem: 10,
+      stemWidth: 0.25,
+      staffLineWidth: 0.18,
+      mnumInterval: this.opts.mnum ? 1 : 0,
+      condense: 'auto',
+      condenseFirstPage: false,
+      xmlIdSeed: 1,
+    };
+  }
+
+  /** 楽譜データを読み込んで描画 */
+  load(data: string, keepPage = false) {
+    this.data = data;
+    this.tk.setOptions(this.verovioOptions());
+    const ok = this.tk.loadData(data);
+    if (!ok) throw new Error('楽譜を読み込めませんでした（形式を確認してください）');
+    this.pageCount = this.tk.getPageCount();
+    if (!keepPage) this.page = 1;
+    this.page = Math.min(Math.max(1, this.page), this.pageCount || 1);
+    this.renderAll();
+  }
+
+  /** オプション変更後の再レイアウト（データは同じ） */
+  relayout() {
+    if (!this.data) return;
+    // 表示中の小節を覚えておき、再レイアウト後に同じ場所を表示
+    const anchor = this.firstVisibleMeasure();
+    const sel = this.selected;
+    this.tk.setOptions(this.verovioOptions());
+    this.tk.loadData(this.data);
+    this.pageCount = this.tk.getPageCount();
+    if (anchor) {
+      const p = this.tk.getPageWithElement(anchor);
+      if (p > 0) this.page = this.alignPage(p);
+    }
+    this.page = Math.min(Math.max(1, this.page), this.pageCount || 1);
+    this.renderAll();
+    if (sel) this.select(sel);
+    if (anchor && this.opts.mode === 'scroll') this.scrollToElement(anchor, false);
+  }
+
+  private alignPage(p: number) {
+    const c = this.columns;
+    return c === 2 ? p - ((p - 1) % 2) : p;
+  }
+
+  private firstVisibleMeasure(): string | undefined {
+    if (this.opts.mode === 'page') {
+      const svg = this.el.querySelector('svg');
+      return svg?.querySelector('g.measure')?.id;
+    }
+    const top = this.el.getBoundingClientRect().top;
+    for (const m of Array.from(this.el.querySelectorAll('g.measure'))) {
+      if (m.getBoundingClientRect().bottom > top + 10) return m.id;
+    }
+    return undefined;
+  }
+
+  renderAll() {
+    this.observer?.disconnect();
+    this.el.innerHTML = '';
+    this.el.classList.toggle('mode-page', this.opts.mode === 'page');
+    this.el.classList.toggle('mode-scroll', this.opts.mode === 'scroll');
+    this.pageEls = [];
+    if (this.opts.mode === 'page') {
+      const cols = this.columns;
+      this.el.style.setProperty('--cols', String(cols));
+      for (let i = 0; i < cols; i++) {
+        const p = this.page + i;
+        const div = document.createElement('div');
+        div.className = 'page';
+        if (p <= this.pageCount) {
+          div.innerHTML = this.tk.renderToSVG(p);
+          div.dataset.page = String(p);
+        }
+        this.el.appendChild(div);
+        this.pageEls.push(div);
+      }
+    } else {
+      // スクロール：ページの枠だけ作って見えたら描画
+      this.observer = new IntersectionObserver(
+        (entries) => {
+          for (const e of entries) {
+            const div = e.target as HTMLElement;
+            if (e.isIntersecting && !div.dataset.rendered) this.renderPageInto(div);
+          }
+        },
+        { root: this.el, rootMargin: '800px 0px' },
+      );
+      const opts = this.verovioOptions();
+      const estH = ((opts.pageHeight ?? 2970) * this.opts.zoom) / 100;
+      for (let p = 1; p <= this.pageCount; p++) {
+        const div = document.createElement('div');
+        div.className = 'page';
+        div.dataset.page = String(p);
+        div.style.minHeight = estH * 0.6 + 'px';
+        this.el.appendChild(div);
+        this.pageEls.push(div);
+        this.observer.observe(div);
+      }
+    }
+    this.reapplyClasses();
+    this.onPageChange?.();
+    this.onRendered?.();
+  }
+
+  private renderPageInto(div: HTMLElement) {
+    const p = parseInt(div.dataset.page || '1', 10);
+    div.innerHTML = this.tk.renderToSVG(p);
+    div.dataset.rendered = '1';
+    div.style.minHeight = '';
+    this.reapplyClasses();
+  }
+
+  private ensurePageRendered(p: number) {
+    const div = this.pageEls.find((d) => d.dataset.page === String(p));
+    if (div && this.opts.mode === 'scroll' && !div.dataset.rendered) this.renderPageInto(div);
+    return div;
+  }
+
+  private reapplyClasses() {
+    for (const id of this.highlighted) document.getElementById(id)?.classList.add('playing');
+    if (this.curMeasure) document.getElementById(this.curMeasure)?.classList.add('cur-measure');
+    if (this.selected) document.getElementById(this.selected)?.classList.add('selected');
+  }
+
+  // ---------- ページ操作 ----------
+
+  next() {
+    if (this.opts.mode === 'scroll') {
+      this.el.scrollBy({ top: this.el.clientHeight * 0.85, behavior: 'smooth' });
+      return;
+    }
+    const c = this.columns;
+    if (this.page + c <= this.pageCount) {
+      this.page += c;
+      this.renderAll();
+    }
+  }
+
+  prev() {
+    if (this.opts.mode === 'scroll') {
+      this.el.scrollBy({ top: -this.el.clientHeight * 0.85, behavior: 'smooth' });
+      return;
+    }
+    const c = this.columns;
+    if (this.page > 1) {
+      this.page = Math.max(1, this.page - c);
+      this.renderAll();
+    }
+  }
+
+  goToPage(p: number) {
+    p = Math.min(Math.max(1, p), this.pageCount);
+    if (this.opts.mode === 'page') {
+      this.page = this.alignPage(p);
+      this.renderAll();
+    } else {
+      const div = this.ensurePageRendered(p);
+      div?.scrollIntoView({ block: 'start' });
+    }
+  }
+
+  /** 表示中のページ番号（スクロール時は一番上のページ） */
+  currentPage(): number {
+    if (this.opts.mode === 'page') return this.page;
+    const top = this.el.getBoundingClientRect().top;
+    for (const d of this.pageEls) {
+      if (d.getBoundingClientRect().bottom > top + 20) return parseInt(d.dataset.page || '1', 10);
+    }
+    return 1;
+  }
+
+  // ---------- ハイライト ----------
+
+  setHighlighted(ids: string[], follow: boolean, measure?: string) {
+    const next = new Set(ids);
+    for (const id of this.highlighted) if (!next.has(id)) document.getElementById(id)?.classList.remove('playing');
+    this.highlighted = next;
+    if (measure !== this.curMeasure) {
+      if (this.curMeasure) document.getElementById(this.curMeasure)?.classList.remove('cur-measure');
+      this.curMeasure = measure;
+      if (measure) document.getElementById(measure)?.classList.add('cur-measure');
+    }
+    const anchor = ids[0] || measure;
+    if (!anchor) return;
+    if (follow) {
+      const p = this.tk.getPageWithElement(anchor);
+      if (this.opts.mode === 'page' && p > 0 && (p < this.page || p >= this.page + this.columns)) {
+        this.page = this.alignPage(p);
+        this.renderAll();
+      } else if (this.opts.mode === 'scroll' && p > 0) {
+        this.ensurePageRendered(p);
+        this.scrollToElement(anchor, true);
+      }
+    }
+    for (const id of ids) document.getElementById(id)?.classList.add('playing');
+    if (measure) document.getElementById(measure)?.classList.add('cur-measure');
+  }
+
+  private scrollToElement(id: string, onlyIfNeeded: boolean) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    // 段（system）単位で見えるように
+    const sys = el.closest('g.system') || el;
+    const r = sys.getBoundingClientRect();
+    const c = this.el.getBoundingClientRect();
+    if (onlyIfNeeded && r.top >= c.top + 10 && r.bottom <= c.bottom - 10) return;
+    this.el.scrollTo({ top: this.el.scrollTop + (r.top - c.top) - 20, behavior: onlyIfNeeded ? 'smooth' : 'auto' });
+  }
+
+  select(id: string | undefined) {
+    if (this.selected) document.getElementById(this.selected)?.classList.remove('selected');
+    this.selected = id;
+    if (!id) return;
+    const p = this.tk.getPageWithElement(id);
+    if (p > 0) {
+      if (this.opts.mode === 'page' && (p < this.page || p >= this.page + this.columns)) {
+        this.page = this.alignPage(p);
+        this.renderAll();
+      } else if (this.opts.mode === 'scroll') {
+        this.ensurePageRendered(p);
+        this.scrollToElement(id, true);
+      }
+    }
+    document.getElementById(id)?.classList.add('selected');
+  }
+
+  // ---------- 書き出し ----------
+
+  clearHighlight() {
+    this.setHighlighted([], false, undefined);
+  }
+
+  allPagesSvg(): string[] {
+    const out: string[] = [];
+    for (let p = 1; p <= this.tk.getPageCount(); p++) out.push(this.tk.renderToSVG(p));
+    return out;
+  }
+}

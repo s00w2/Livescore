@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1f2937" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <title>FumenLive</title>
+  </head>
+  <body>
+    <header id="toolbar">
+      <div class="group">
+        <button id="btn-library" title="ライブラリ">☰</button>
+        <input id="title" class="title" value="FumenLive" spellcheck="false" title="曲名（クリックで編集）" />
+      </div>
+
+      <div class="group transport">
+        <button id="btn-rewind" title="先頭へ (Home)">⏮</button>
+        <button id="btn-play" class="primary" title="再生 / 一時停止 (Space)">▶</button>
+        <button id="btn-stop" title="停止">⏹</button>
+        <span id="time" class="time">0:00</span>
+        <label class="tempo" title="テンポ（元のテンポに対する%）">
+          <span id="tempo-label">♩=120</span>
+          <input id="tempo" type="range" min="25" max="200" step="5" value="100" />
+        </label>
+        <button id="btn-loop-a" title="ループ開始位置（今の位置）">A</button>
+        <button id="btn-loop-b" title="ループ終了位置（今の位置）">B</button>
+        <button id="btn-metronome" title="メトロノーム">𝅘𝅥𝅮</button>
+      </div>
+
+      <div class="group">
+        <select id="view-part" title="表示するパート"></select>
+        <select id="transpose" title="移調・実音表示">
+          <option value="written">記譜音</option>
+          <option value="sounding">実音（コンサート）</option>
+          <option value="bb">B♭楽器用に移調</option>
+          <option value="eb">E♭楽器用に移調</option>
+          <option value="f">F楽器用に移調</option>
+          <option value="custom">半音ずつ移調…</option>
+        </select>
+        <button id="btn-mode" title="ページめくり / スクロール切替">📄</button>
+        <button id="btn-zoom-out" title="縮小">−</button>
+        <button id="btn-zoom-in" title="拡大">＋</button>
+        <button id="btn-compare" title="原本（PDF/画像）と見比べ" hidden>⇆</button>
+        <button id="btn-panel" title="パート・ミキサー">🎚</button>
+        <button id="btn-edit" title="編集モード（OMRの誤りを修正）">✎</button>
+        <button id="btn-menu" title="メニュー">⋯</button>
+      </div>
+    </header>
+
+    <div id="menu" class="popup" hidden>
+      <button data-act="open">📂 楽譜ファイルを開く（MusicXML / MXL / MEI / ABC）</button>
+      <button data-act="omr">📷 PDF・画像から読み取る（OMR）</button>
+      <button data-act="sample">🎺 サンプル曲（吹奏楽）を開く</button>
+      <hr />
+      <button data-act="save-copy">📑 複製を保存</button>
+      <button data-act="export-xml">⬇ MusicXML で書き出し（表示中のパート）</button>
+      <button data-act="export-xml-full">⬇ MusicXML で書き出し（全パート）</button>
+      <button data-act="export-mid">⬇ MIDI で書き出し</button>
+      <button data-act="export-mei">⬇ MEI で書き出し</button>
+      <button data-act="print">🖨 印刷 / PDF 保存（表示中のパート）</button>
+      <button data-act="print-all-parts">🖨 全パート譜を印刷</button>
+      <hr />
+      <button data-act="settings">⚙ 設定</button>
+      <button data-act="help">❓ 使い方</button>
+    </div>
+
+    <main id="main">
+      <aside id="library" class="drawer left" hidden>
+        <div class="drawer-head">
+          <strong>ライブラリ</strong>
+          <button data-close="library">✕</button>
+        </div>
+        <input id="lib-search" type="search" placeholder="曲名で検索" />
+        <div class="lib-actions">
+          <button data-act="open">📂 ファイル</button>
+          <button data-act="omr">📷 PDF読取</button>
+        </div>
+        <ul id="lib-list"></ul>
+      </aside>
+
+      <section id="compare" hidden>
+        <div class="compare-head">
+          <span>原本</span>
+          <select id="compare-page"></select>
+          <button id="compare-zoom-out">−</button>
+          <button id="compare-zoom-in">＋</button>
+        </div>
+        <div id="compare-images"></div>
+      </section>
+
+      <div id="score-wrap">
+        <div id="score" tabindex="0"></div>
+        <button id="turn-prev" class="turn" aria-label="前のページ">‹</button>
+        <button id="turn-next" class="turn" aria-label="次のページ">›</button>
+        <div id="page-indicator"></div>
+        <div id="empty" class="empty">
+          <h1>FumenLive</h1>
+          <p>吹奏楽のための楽譜ビューア</p>
+          <div class="empty-actions">
+            <button data-act="open" class="big">📂 楽譜ファイルを開く<small>MusicXML / MXL / MEI</small></button>
+            <button data-act="omr" class="big">📷 PDF・画像から読み取る<small>OMR（楽譜認識）</small></button>
+            <button data-act="sample" class="big">🎺 サンプルを開く<small>吹奏楽の短い曲</small></button>
+          </div>
+          <p class="hint">ファイルをここにドラッグ＆ドロップしても開けます</p>
+        </div>
+      </div>
+
+      <aside id="panel" class="drawer right" hidden>
+        <div class="tabs">
+          <button data-tab="parts" class="active">パート</button>
+          <button data-tab="edit">編集</button>
+          <button data-close="panel">✕</button>
+        </div>
+        <div id="tab-parts" class="tab">
+          <div class="row">
+            <button id="parts-all">全パート（スコア）</button>
+            <button id="parts-auto">楽器を自動判定</button>
+          </div>
+          <p class="note">パート名をタップするとそのパート譜を表示。M=ミュート、S=ソロ。<br />パート譜表示中も、他のパートの音は鳴らせます。</p>
+          <ul id="parts-list"></ul>
+        </div>
+        <div id="tab-edit" class="tab" hidden>
+          <div id="edit-info" class="edit-info">音符をクリックして選択</div>
+          <div class="edit-row">
+            <button data-ed="undo" title="元に戻す (Ctrl+Z)">↶</button>
+            <button data-ed="redo" title="やり直し (Ctrl+Y)">↷</button>
+            <button data-ed="prev" title="前の音 (←)">◀</button>
+            <button data-ed="next" title="次の音 (→)">▶</button>
+            <button data-ed="play-note" title="音を確認 (P)">🔊</button>
+          </div>
+          <h4>音の高さ</h4>
+          <div class="edit-row">
+            <button data-ed="up" title="1音上 (↑)">▲</button>
+            <button data-ed="down" title="1音下 (↓)">▼</button>
+            <button data-ed="semi-up" title="半音上 (Shift+↑)">半▲</button>
+            <button data-ed="semi-down" title="半音下 (Shift+↓)">半▼</button>
+            <button data-ed="oct-up" title="オクターブ上 (Ctrl+↑)">8va</button>
+            <button data-ed="oct-down" title="オクターブ下 (Ctrl+↓)">8vb</button>
+          </div>
+          <div class="edit-row letters">
+            <button data-ed="step:C">C</button><button data-ed="step:D">D</button><button data-ed="step:E">E</button><button data-ed="step:F">F</button><button data-ed="step:G">G</button><button data-ed="step:A">A</button><button data-ed="step:B">B</button>
+          </div>
+          <div class="edit-row">
+            <button data-ed="alter:1" title="シャープ (+)">♯</button>
+            <button data-ed="alter:-1" title="フラット (-)">♭</button>
+            <button data-ed="alter:0" title="ナチュラル (=)">♮</button>
+            <button data-ed="alter:2" title="ダブルシャープ">𝄪</button>
+            <button data-ed="alter:-2" title="ダブルフラット">𝄫</button>
+          </div>
+          <h4>音価</h4>
+          <div class="edit-row durations">
+            <button data-ed="type:whole" title="全音符 (7)">𝅝</button>
+            <button data-ed="type:half" title="2分音符 (6)">𝅗𝅥</button>
+            <button data-ed="type:quarter" title="4分音符 (5)">♩</button>
+            <button data-ed="type:eighth" title="8分音符 (4)">♪</button>
+            <button data-ed="type:16th" title="16分音符 (3)">16</button>
+            <button data-ed="type:32nd" title="32分音符 (2)">32</button>
+            <button data-ed="dot" title="付点 (.)">付点</button>
+            <button data-ed="triplet" title="3連符 (Ctrl+3)">3連</button>
+          </div>
+          <h4>音符</h4>
+          <div class="edit-row">
+            <button data-ed="rest" title="音符⇔休符 (0)">休符⇔音符</button>
+            <button data-ed="delete" title="削除 (Delete)">削除</button>
+            <button data-ed="insert" title="後ろに同じ音を追加 (N)">後ろに追加</button>
+          </div>
+          <div class="edit-row">
+            <button data-ed="chord:2" title="3度上の音を重ねる (H)">+3度</button>
+            <button data-ed="chord:4" title="5度上の音を重ねる">+5度</button>
+            <button data-ed="chord:7" title="オクターブ上を重ねる">+8度</button>
+            <button data-ed="tie" title="次の同じ音とタイ (T)">タイ</button>
+          </div>
+          <div class="edit-row">
+            <button data-ed="art:staccato" title="スタッカート">・</button>
+            <button data-ed="art:accent" title="アクセント">＞</button>
+            <button data-ed="art:tenuto" title="テヌート">－</button>
+            <button data-ed="art:strong-accent" title="マルカート">∧</button>
+            <button data-ed="art:fermata" title="フェルマータ">𝄐</button>
+          </div>
+          <div class="edit-row">
+            <select id="ed-dynamic" title="強弱記号">
+              <option value="">強弱…</option>
+              <option>ppp</option><option>pp</option><option>p</option><option>mp</option><option>mf</option><option>f</option><option>ff</option><option>fff</option><option>sfz</option><option>fp</option>
+            </select>
+            <select id="ed-clef" title="音部記号をこの小節から変更">
+              <option value="">音部記号…</option>
+              <option value="G2">ト音記号</option>
+              <option value="F4">ヘ音記号</option>
+              <option value="C3">アルト記号</option>
+              <option value="C4">テナー記号</option>
+              <option value="G2-1">ト音記号 8vb</option>
+            </select>
+          </div>
+          <h4>小節</h4>
+          <div class="edit-row">
+            <button data-ed="measure-insert" title="この小節の後ろに空の小節を追加">小節を追加</button>
+            <button data-ed="measure-delete" title="この小節を全パートから削除">小節を削除</button>
+          </div>
+          <div class="edit-row">
+            <select id="ed-key" title="調号（実音の調）をこの小節から変更">
+              <option value="">調号（実音）…</option>
+            </select>
+            <button data-ed="time" title="拍子をこの小節から変更">拍子…</button>
+            <button data-ed="rehearsal" title="練習番号">練習番号…</button>
+            <button data-ed="tempo" title="最初のテンポ">テンポ…</button>
+          </div>
+          <details class="shortcuts">
+            <summary>キーボード操作</summary>
+            <p>← → 音の移動 / ↑ ↓ 音の上下 / Shift+↑↓ 半音 / Ctrl+↑↓ オクターブ<br />
+            A〜G 音名 / 1〜7 音価（5=4分, 4=8分, 3=16分, 6=2分, 7=全）/ . 付点<br />
+            + − = 臨時記号 / 0 休符 / Delete 削除 / N 追加 / H 3度上 / T タイ<br />
+            Ctrl+Z 元に戻す / Ctrl+Y やり直し / P 音の確認 / Esc 選択解除</p>
+          </details>
+        </div>
+      </aside>
+    </main>
+
+    <div id="status" hidden></div>
+    <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mei,.abc,.krn" hidden />
+    <input id="omr-input" type="file" accept="application/pdf,image/*" multiple hidden />
+
+    <dialog id="dlg-omr">
+      <form method="dialog">
+        <h3>PDF・画像から楽譜を読み取る（OMR）</h3>
+        <div id="omr-pages" class="omr-pages"></div>
+        <div id="omr-log" class="omr-log"></div>
+        <div class="dlg-actions">
+          <button value="cancel" id="omr-cancel">閉じる</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-instr">
+      <form method="dialog">
+        <h3>楽器の設定</h3>
+        <p class="note">読み取った各パートの楽器を選ぶと、移調（B♭・E♭・F管）と再生の音色が正しく設定されます。</p>
+        <div id="instr-list"></div>
+        <div class="dlg-actions">
+          <button value="cancel">あとで</button>
+          <button value="ok" class="primary" id="instr-ok">決定</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-settings">
+      <form method="dialog">
+        <h3>設定</h3>
+        <label class="field">OMRサーバーのURL
+          <input id="set-omr-url" type="url" placeholder="https://xxxx.hf.space" />
+        </label>
+        <div class="row"><button type="button" id="set-omr-test">接続テスト</button><span id="set-omr-result"></span></div>
+        <p class="note">PDFから読み取るには homr を動かすサーバーが必要です。README の手順で Hugging Face Spaces に無料で立てられます。</p>
+        <label class="check"><input type="checkbox" id="set-samples" /> 楽器のサンプル音源で再生（オフにすると簡易音源・オフラインでも可）</label>
+        <label class="check"><input type="checkbox" id="set-multirest" /> パート譜で連続する休みを複数小節休符にまとめる</label>
+        <label class="check"><input type="checkbox" id="set-mnum" /> すべての小節に小節番号を表示</label>
+        <label class="check"><input type="checkbox" id="set-follow" /> 再生中に自動でページをめくる／スクロールする</label>
+        <label class="field">見開き表示
+          <select id="set-spread">
+            <option value="auto">自動（横長の画面で2ページ）</option>
+            <option value="one">1ページ</option>
+            <option value="two">2ページ</option>
+          </select>
+        </label>
+        <label class="field">テーマ
+          <select id="set-theme">
+            <option value="light">ライト</option>
+            <option value="dark">ダーク</option>
+            <option value="sepia">セピア</option>
+          </select>
+        </label>
+        <div class="dlg-actions">
+          <button value="ok" class="primary">閉じる</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-help">
+      <form method="dialog">
+        <h3>使い方</h3>
+        <ul class="help">
+          <li><b>開く</b>：MusicXML（MuseScore・Finale・Sibelius・Dorico から書き出し）がいちばん正確です。PDFは OMR で読み取ります。</li>
+          <li><b>パート譜</b>：上の「パート」選択か、🎚 パネルのパート名をタップ。全体の音を聞きながら自分のパートだけ表示できます。</li>
+          <li><b>移調</b>：「記譜音／実音」を切り替え。B♭・E♭・F楽器用の楽譜にもできます。</li>
+          <li><b>ページめくり</b>：画面の左右端をタップ、スワイプ、← → キー、PageUp/PageDown（Bluetoothペダル対応）。</li>
+          <li><b>再生</b>：音符をタップするとそこから再生。A・B でループ練習、テンポは % で変更。</li>
+          <li><b>編集</b>：✎ を押して音符を選び、パネルやキーボードで修正。OMRの誤りはここで直します。⇆ で原本と見比べられます。</li>
+          <li><b>保存</b>：楽譜はこの端末のブラウザに自動保存されます（☰ ライブラリ）。</li>
+        </ul>
+        <div class="dlg-actions"><button value="ok" class="primary">閉じる</button></div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

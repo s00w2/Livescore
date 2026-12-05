@@ -1,0 +1,143 @@
+"""FumenLive 用 OMR サーバー（homr を HTTP から使えるようにする薄いラッパー）
+
+エンドポイント
+  GET  /health          … 動作確認
+  POST /jobs            … 画像（PNG/JPEG）を送るとジョブ ID を返す
+  GET  /jobs/{id}       … 状態（queued / running / done / error）と、完了時は MusicXML
+
+CPU で 1 ページ数十秒〜数分かかるため、HTTP 接続を待たせずにジョブ方式にしている。
+処理は 1 つずつ順番に行う（無料の CPU 環境でメモリを使いすぎないように）。
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from importlib import metadata
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+
+HOMR_CMD = os.environ.get("HOMR_CMD", "homr")
+HOMR_ARGS = os.environ.get("HOMR_ARGS", "").split()
+TIMEOUT_SEC = int(os.environ.get("OMR_TIMEOUT", "900"))
+MAX_BYTES = int(os.environ.get("OMR_MAX_BYTES", str(25 * 1024 * 1024)))
+KEEP_SEC = int(os.environ.get("OMR_KEEP_SEC", "3600"))
+MAX_QUEUE = int(os.environ.get("OMR_MAX_QUEUE", "50"))
+ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+
+app = FastAPI(title="FumenLive OMR server")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+WORK = Path(tempfile.mkdtemp(prefix="omr-"))
+jobs: "OrderedDict[str, dict]" = OrderedDict()
+lock = threading.Lock()
+wake = threading.Event()
+
+
+def homr_version() -> str:
+    try:
+        return metadata.version("homr")
+    except metadata.PackageNotFoundError:
+        return "unknown"
+
+
+@app.get("/health")
+def health():
+    with lock:
+        waiting = sum(1 for j in jobs.values() if j["status"] in ("queued", "running"))
+    return {"status": "ok", "engine": "homr", "version": homr_version(), "queue": waiting}
+
+
+@app.post("/jobs")
+async def create_job(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "ファイルが大きすぎます")
+    if not (data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"\xff\xd8\xff"):
+        raise HTTPException(415, "PNG または JPEG の画像を送ってください")
+    with lock:
+        waiting = sum(1 for j in jobs.values() if j["status"] in ("queued", "running"))
+        if waiting >= MAX_QUEUE:
+            raise HTTPException(503, "混雑しています。しばらくしてから試してください")
+        job_id = uuid.uuid4().hex
+        job_dir = WORK / job_id
+        job_dir.mkdir()
+        ext = ".png" if data[:4] == b"\x89PNG" else ".jpg"
+        img = job_dir / ("page" + ext)
+        img.write_bytes(data)
+        jobs[job_id] = {"status": "queued", "image": str(img), "created": time.time()}
+    wake.set()
+    return {"id": job_id}
+
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: str):
+    with lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "ジョブが見つかりません（期限切れの可能性があります）")
+        out = {"status": job["status"]}
+        if job["status"] == "queued":
+            queued = [k for k, j in jobs.items() if j["status"] == "queued"]
+            out["position"] = queued.index(job_id) + 1
+        if job["status"] == "done":
+            out["musicxml"] = job["musicxml"]
+        if job["status"] == "error":
+            out["error"] = job.get("error", "")
+        return out
+
+
+def run_homr(image: str) -> str:
+    cmd = [HOMR_CMD, *HOMR_ARGS, image]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SEC)
+    xml_path = Path(image).with_suffix(".musicxml")
+    if proc.returncode != 0 or not xml_path.exists():
+        tail = (proc.stderr or proc.stdout or "")[-800:]
+        raise RuntimeError(f"homr が失敗しました (code {proc.returncode}): {tail}")
+    return xml_path.read_text(encoding="utf-8")
+
+
+def worker():
+    while True:
+        wake.wait(timeout=30)
+        wake.clear()
+        while True:
+            with lock:
+                job_id = next((k for k, j in jobs.items() if j["status"] == "queued"), None)
+                if job_id is None:
+                    break
+                jobs[job_id]["status"] = "running"
+                image = jobs[job_id]["image"]
+            try:
+                xml = run_homr(image)
+                result = {"status": "done", "musicxml": xml}
+            except Exception as e:  # noqa: BLE001
+                result = {"status": "error", "error": str(e)}
+            with lock:
+                jobs[job_id].update(result)
+                jobs[job_id]["finished"] = time.time()
+            shutil.rmtree(Path(image).parent, ignore_errors=True)
+        cleanup()
+
+
+def cleanup():
+    now = time.time()
+    with lock:
+        old = [k for k, j in jobs.items() if j.get("finished") and now - j["finished"] > KEEP_SEC]
+        for k in old:
+            jobs.pop(k, None)
+
+
+threading.Thread(target=worker, daemon=True).start()

@@ -1,0 +1,99 @@
+// 楽譜認識（OMR）：PDF/画像をページ画像にして OMR サーバー（homr）へ送り、MusicXML を受け取る
+
+export interface PageImage {
+  blob: Blob;
+  url: string; // 見比べ表示用の object URL
+  width: number;
+  height: number;
+  label: string;
+}
+
+const DEFAULT_URL = (import.meta.env.VITE_OMR_URL as string | undefined) || '';
+
+export function getOmrUrl(): string {
+  return (localStorage.getItem('omrUrl') ?? DEFAULT_URL).replace(/\/+$/, '');
+}
+
+export function setOmrUrl(url: string) {
+  localStorage.setItem('omrUrl', url.trim());
+}
+
+/** PDF を 1 ページずつ画像にする（解像度は OMR 精度に直結するので高め） */
+export async function pdfToImages(file: File, dpi = 300, onProgress?: (msg: string) => void): Promise<PageImage[]> {
+  const pdfjs = await import('pdfjs-dist');
+  const workerUrl = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const out: PageImage[] = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    onProgress?.(`PDFを画像に変換中… ${i}/${pdf.numPages}`);
+    const page = await pdf.getPage(i);
+    const base = page.getViewport({ scale: 1 });
+    // 長辺が 3500px を超えないようにする（大きすぎると遅くなるだけ）
+    let scale = dpi / 72;
+    const longSide = Math.max(base.width, base.height) * scale;
+    if (longSide > 3500) scale *= 3500 / longSide;
+    const vp = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(vp.width);
+    canvas.height = Math.round(vp.height);
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp, canvas } as never).promise;
+    const blob = await new Promise<Blob>((res) => canvas.toBlob((b) => res(b!), 'image/png'));
+    out.push({ blob, url: URL.createObjectURL(blob), width: canvas.width, height: canvas.height, label: `${file.name} p.${i}` });
+  }
+  return out;
+}
+
+export async function imageFileToPage(file: File): Promise<PageImage> {
+  const bmp = await createImageBitmap(file);
+  // 向き補正（EXIF）は createImageBitmap が処理する。PNG に統一して送る
+  const canvas = document.createElement('canvas');
+  const maxSide = 3500;
+  const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  canvas.width = Math.round(bmp.width * s);
+  canvas.height = Math.round(bmp.height * s);
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob>((res) => canvas.toBlob((b) => res(b!), 'image/png'));
+  return { blob, url: URL.createObjectURL(blob), width: canvas.width, height: canvas.height, label: file.name };
+}
+
+export async function checkServer(url = getOmrUrl()): Promise<{ ok: boolean; message: string }> {
+  if (!url) return { ok: false, message: 'OMRサーバーのURLが設定されていません' };
+  try {
+    const r = await fetch(url + '/health', { method: 'GET' });
+    if (!r.ok) return { ok: false, message: `サーバーエラー (${r.status})` };
+    const j = await r.json();
+    return { ok: true, message: `接続OK（${j.engine || 'homr'} ${j.version || ''}）` };
+  } catch (e) {
+    return { ok: false, message: '接続できません: ' + (e as Error).message };
+  }
+}
+
+/** 1 ページを認識。サーバー側はジョブ方式（長時間の処理でもタイムアウトしにくい） */
+export async function recognizePage(page: PageImage, onStatus?: (msg: string) => void, signal?: AbortSignal): Promise<string> {
+  const url = getOmrUrl();
+  if (!url) throw new Error('OMRサーバーのURLが設定されていません（設定 → OMRサーバー）');
+  const fd = new FormData();
+  fd.append('file', page.blob, 'page.png');
+  const r = await fetch(url + '/jobs', { method: 'POST', body: fd, signal });
+  if (!r.ok) throw new Error(`OMRサーバーエラー (${r.status}): ${await r.text().catch(() => '')}`);
+  const { id } = await r.json();
+  const started = Date.now();
+  for (;;) {
+    await new Promise((res) => setTimeout(res, 1500));
+    if (signal?.aborted) throw new DOMException('中止しました', 'AbortError');
+    const s = await fetch(`${url}/jobs/${id}`, { signal });
+    if (!s.ok) throw new Error(`OMRサーバーエラー (${s.status})`);
+    const j = await s.json();
+    if (j.status === 'done') return j.musicxml as string;
+    if (j.status === 'error') throw new Error('認識に失敗しました: ' + (j.error || ''));
+    const sec = Math.round((Date.now() - started) / 1000);
+    onStatus?.(j.status === 'queued' ? `順番待ち（${j.position ?? '?'}番目）… ${sec}秒` : `認識中… ${sec}秒`);
+  }
+}
