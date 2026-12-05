@@ -38,8 +38,19 @@ export class Player {
   playing = false;
   loop: { a?: number; b?: number } = {};
   metronome = false;
+  metronomeVolume = 0.8; // 0..1
+  accent = true; // 小節の頭を強く
   beatTimes: number[] = []; // 楽譜上の拍の時刻（秒）
   downbeats = new Set<number>();
+  /** 拍が鳴るたびに呼ばれる（画面の点滅用）。beat は小節内の何拍目か（0始まり）、beats は小節の拍数 */
+  onBeat?: (beat: number, beats: number, accent: boolean) => void;
+  /** メトロノームだけ鳴らしているか */
+  clickOnly = false;
+  private clickBpm = 120;
+  private clickBeats = 4;
+  private clickNext = 0;
+  private clickIndex = 0;
+  private clickTimer?: number;
   useSamples = true;
   private instruments = new Map<number, SoundfontInst | null>();
   private loading = new Map<number, Promise<SoundfontInst | null>>();
@@ -153,17 +164,24 @@ export class Player {
 
   get position(): number {
     if (!this.playing || !this.ctx) return this.pos;
-    return this.startPos + (this.ctx.currentTime - this.startCtx) * this.tempoFactor;
+    return this.startPos + Math.max(0, this.ctx.currentTime - this.startCtx) * this.tempoFactor;
   }
 
-  async play() {
+  /** カウントイン中か */
+  get countingIn(): boolean {
+    return this.playing && !!this.ctx && this.ctx.currentTime < this.startCtx;
+  }
+
+  async play(opts: { countIn?: boolean } = {}) {
     if (this.playing || this.notes.length === 0) return;
     const ctx = this.ensureCtx();
     if (ctx.state !== 'running') await ctx.resume();
     await this.loadInstruments();
     if (this.pos >= this.duration - 0.01) this.pos = this.loop.a ?? 0;
+    this.stopClickOnly();
     this.startPos = this.pos;
     this.startCtx = ctx.currentTime + 0.08;
+    if (opts.countIn) this.scheduleCountIn();
     this.nextIdx = this.notes.findIndex((n) => n.time >= this.startPos - 1e-6);
     if (this.nextIdx < 0) this.nextIdx = this.notes.length;
     this.nextBeat = this.beatTimes.findIndex((b) => b >= this.startPos - 1e-6);
@@ -193,11 +211,73 @@ export class Player {
     if (was) void this.play();
   }
 
+  /** テンポ（元のテンポに対する倍率）を変える。再生中も止めずに切り替える */
   setTempoFactor(f: number) {
-    const was = this.playing;
-    if (was) this.pause();
+    if (this.playing && this.ctx && !this.countingIn) {
+      const pos = this.position;
+      this.startPos = pos;
+      this.startCtx = this.ctx.currentTime;
+    }
     this.tempoFactor = f;
-    if (was) void this.play();
+  }
+
+  /** 再生開始位置の小節の拍数と1拍の長さ（楽譜上の秒） */
+  private beatInfoAt(t: number): { beats: number; beatLen: number } {
+    let i = this.beatTimes.findIndex((b) => b >= t - 1e-6);
+    if (i < 0) i = Math.max(0, this.beatTimes.length - 1);
+    // その小節の頭
+    let d = i;
+    while (d > 0 && !this.downbeats.has(this.beatTimes[d])) d--;
+    let e = d + 1;
+    while (e < this.beatTimes.length && !this.downbeats.has(this.beatTimes[e])) e++;
+    const beats = Math.max(1, e - d);
+    const beatLen = this.beatTimes[d + 1] !== undefined ? this.beatTimes[d + 1] - this.beatTimes[d] : 0.5;
+    return { beats: Math.min(beats, 12), beatLen: beatLen > 0 ? beatLen : 0.5 };
+  }
+
+  private scheduleCountIn() {
+    if (!this.beatTimes.length) return;
+    const { beats, beatLen } = this.beatInfoAt(this.startPos);
+    const len = beatLen / this.tempoFactor;
+    const t0 = this.startCtx;
+    for (let k = 0; k < beats; k++) this.click(t0 + k * len, k === 0, k, beats);
+    this.startCtx = t0 + beats * len;
+  }
+
+  // ---------- メトロノームだけ鳴らす ----------
+
+  async startClickOnly(bpm: number, beats: number) {
+    const ctx = this.ensureCtx();
+    if (ctx.state !== 'running') await ctx.resume();
+    this.stopClickOnly();
+    this.clickBpm = bpm;
+    this.clickBeats = beats;
+    this.clickIndex = 0;
+    this.clickNext = ctx.currentTime + 0.1;
+    this.clickOnly = true;
+    this.clickTimer = window.setInterval(() => this.scheduleClickOnly(), 25);
+    this.scheduleClickOnly();
+  }
+
+  setClickOnly(bpm: number, beats?: number) {
+    this.clickBpm = bpm;
+    if (beats) this.clickBeats = beats;
+  }
+
+  stopClickOnly() {
+    if (!this.clickOnly) return;
+    this.clickOnly = false;
+    window.clearInterval(this.clickTimer);
+  }
+
+  private scheduleClickOnly() {
+    const ctx = this.ctx!;
+    while (this.clickNext < ctx.currentTime + 0.2) {
+      const b = this.clickIndex % this.clickBeats;
+      this.click(this.clickNext, b === 0, b, this.clickBeats);
+      this.clickNext += 60 / this.clickBpm;
+      this.clickIndex++;
+    }
   }
 
   private stopActive() {
@@ -238,9 +318,15 @@ export class Player {
     }
     if (this.metronome) {
       while (this.nextBeat < this.beatTimes.length && this.beatTimes[this.nextBeat] < horizon) {
-        const bt = this.beatTimes[this.nextBeat++];
+        const bi = this.nextBeat++;
+        const bt = this.beatTimes[bi];
         if (bt >= limit) continue;
-        this.click(Math.max(ctx.currentTime, this.toCtx(bt)), this.downbeats.has(bt));
+        // 小節内の何拍目か
+        let d = bi;
+        while (d > 0 && !this.downbeats.has(this.beatTimes[d])) d--;
+        let e = bi + 1;
+        while (e < this.beatTimes.length && !this.downbeats.has(this.beatTimes[e])) e++;
+        this.click(Math.max(ctx.currentTime, this.toCtx(bt)), this.downbeats.has(bt), bi - d, e - d);
       }
     }
     // 古いノートの掃除
@@ -307,16 +393,28 @@ export class Player {
     src.start(when);
   }
 
-  private click(when: number, accent: boolean) {
+  private click(when: number, downbeat: boolean, beat = 0, beats = 4) {
     const ctx = this.ctx!;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.frequency.value = accent ? 1760 : 1100;
-    g.gain.setValueAtTime(0.35, when);
-    g.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
-    osc.connect(g).connect(this.master!);
-    osc.start(when);
-    osc.stop(when + 0.06);
+    const strong = downbeat && this.accent;
+    if (this.metronomeVolume > 0) {
+      // 木を叩いたような短いクリック（サイン波 + 速い減衰）
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(strong ? 1980 : 1320, when);
+      osc.frequency.exponentialRampToValueAtTime(strong ? 1500 : 1000, when + 0.03);
+      const peak = (strong ? 0.75 : 0.5) * this.metronomeVolume;
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.exponentialRampToValueAtTime(peak, when + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + 0.06);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(when);
+      osc.stop(when + 0.08);
+    }
+    if (this.onBeat) {
+      const delay = Math.max(0, (when - ctx.currentTime) * 1000);
+      window.setTimeout(() => this.onBeat?.(beat, beats, strong), delay);
+    }
   }
 
   /** 1音だけ鳴らす（編集時の確認用） */

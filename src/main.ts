@@ -3,8 +3,9 @@ import { ScoreView, newToolkit, type ViewOptions } from './scoreview';
 import { Player } from './player';
 import {
   parseXml, serialize, normalize, readScoreFile, getParts, extractParts, applyMultiRests, mergeScores,
-  setPartInstrument, renamePart, getTitle, setTitle, ensureMidiPrograms, setInitialTempo, kids, kid, txt, num, type PartInfo,
+  setPartInstrument, renamePart, getTitle, setTitle, ensureMidiPrograms, setInitialTempo, firstTempo, kids, kid, txt, num, type PartInfo,
 } from './musicxml';
+import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
 import { listScores, getScore, saveScore, deleteScore, newScoreId, requestPersist, type ScoreRecord, type SourceFile } from './library';
@@ -53,6 +54,16 @@ interface Settings {
   theme: 'light' | 'dark' | 'sepia';
   zoom: number;
   mode: 'page' | 'scroll';
+  noteNames: NameStyle;
+  noteNamesConcert: boolean;
+  keyHint: boolean;
+  metronome: boolean;
+  metVolume: number;
+  accent: boolean;
+  countIn: boolean;
+  beatFlash: boolean;
+  clickBeats: number;
+  wakeLock: boolean;
 }
 const settings: Settings = {
   samples: true,
@@ -61,8 +72,19 @@ const settings: Settings = {
   follow: true,
   spread: 'auto',
   theme: 'light',
-  zoom: 45,
+  // スマホの縦画面では少し小さめから
+  zoom: Math.min(window.innerWidth, window.innerHeight) < 600 ? 34 : 45,
   mode: 'page',
+  noteNames: 'off',
+  noteNamesConcert: false,
+  keyHint: true,
+  metronome: false,
+  metVolume: 0.8,
+  accent: true,
+  countIn: false,
+  beatFlash: true,
+  clickBeats: 0,
+  wakeLock: true,
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
@@ -82,7 +104,9 @@ let selectedId: string | undefined;
 let undoStack: string[] = [];
 let redoStack: string[] = [];
 let midiDirty = true;
-let baseTempo = 120;
+let baseTempo = 120; // 楽譜の最初のテンポ（♩=）
+let tempoFactor = 1; // 再生テンポ ÷ 元のテンポ
+let keyTable: KeyHintTable | undefined;
 let omrPages: number[] | undefined; // 原本の各ページが何小節目から始まるか
 
 // ---------- 起動 ----------
@@ -100,6 +124,11 @@ async function init() {
   };
   view = new ScoreView($('#score'), viewOpts);
   view.onPageChange = updatePageIndicator;
+  view.onPageRendered = decoratePage;
+  player.metronome = settings.metronome;
+  player.metronomeVolume = settings.metVolume;
+  player.accent = settings.accent;
+  player.onBeat = onBeat;
   player.useSamples = settings.samples;
   player.onLoadProgress = (m) => (m ? status(m, { sticky: true }) : status(''));
   player.onEnd = () => updatePlayButton();
@@ -142,30 +171,89 @@ function applyOmrUrlFromLink() {
 
 // ---------- 楽譜の表示 ----------
 
-function displayedXml(): string {
-  if (!rec) return '';
-  if (!fullDoc) return rec.data;
+/** 表示するパートだけの楽譜（全パートなら fullDoc そのもの） */
+function displayDoc(): Document | undefined {
+  if (!fullDoc) return undefined;
   const all = getParts(fullDoc);
   const ids = shownParts.filter((id) => all.some((p) => p.id === id));
   if (ids.length && ids.length < all.length) {
     const doc = extractParts(fullDoc, ids);
     if (settings.multirest && !editing) applyMultiRests(doc);
-    return serialize(doc);
+    return doc;
   }
-  return serialize(fullDoc);
+  return fullDoc;
+}
+
+/** 書き出し用（音名などの表示用の書き込みなし） */
+function displayedXml(): string {
+  if (!rec) return '';
+  const d = displayDoc();
+  return d ? serialize(d) : rec.data;
+}
+
+/** 表示が実音からどれだけずれているか */
+function displayTransposition(): DisplayTransposition {
+  const interval: Record<string, [number, number]> = { bb: [1, 2], eb: [5, 9], f: [4, 7] };
+  return {
+    sounding: transposeMode !== 'written' && transposeMode !== 'custom',
+    interval: transposeMode === 'custom' ? (customSemis ? intervalForSemitones(customSemis) : undefined) : interval[transposeMode],
+  };
+}
+
+/** 画面・印刷用（音名と実音の調の表示を加える） */
+function screenXml(): string {
+  if (!rec) return '';
+  let d = displayDoc();
+  keyTable = undefined;
+  if (!d) return rec.data;
+  const disp = displayTransposition();
+  if (settings.noteNames !== 'off') {
+    if (d === fullDoc) d = fullDoc.cloneNode(true) as Document;
+    addNoteNames(d, settings.noteNames, settings.noteNamesConcert, disp);
+  }
+  if (settings.keyHint) keyTable = keyHintTable(d, disp);
+  return serialize(d);
+}
+
+/** 描画されたページに「実音 B♭」などを書き足す */
+function decoratePage(div: HTMLElement) {
+  if (!keyTable) return;
+  const table = keyTable;
+  const tk = view.tk;
+  const staffCache = new Map<string, number>();
+  try {
+    decorateKeyHints(
+      div,
+      table,
+      (id) => {
+        if (!staffCache.has(id)) staffCache.set(id, parseInt((tk.getElementAttr(id) as { n?: string }).n || '0', 10));
+        return staffCache.get(id)!;
+      },
+      (m) => {
+        const byId = table.measureIndexById.get(m.id);
+        if (byId !== undefined) return byId;
+        const n = (tk.getElementAttr(m.id) as { n?: string }).n;
+        return n !== undefined ? table.measureIndexByNumber.get(n) ?? -1 : -1;
+      },
+    );
+  } catch (e) {
+    console.warn(e);
+  }
 }
 
 function applyTransposeOptions() {
   const o = view.opts;
   o.sounding = transposeMode !== 'written' && transposeMode !== 'custom';
   o.transpose = { written: '', sounding: '', bb: 'M2', eb: 'M6', f: 'P5', custom: customSemis ? String(customSemis) : '' }[transposeMode] || '';
+  o.lyricSize = settings.noteNames !== 'off' ? 3.6 : 4.5;
+  document.body.classList.toggle('names-on', settings.noteNames !== 'off');
 }
 
 function refresh(keepPage = true) {
   if (!rec) return;
   applyTransposeOptions();
   try {
-    view.load(displayedXml(), keepPage);
+    view.load(screenXml(), keepPage);
   } catch (e) {
     status((e as Error).message, { error: true });
     return;
@@ -192,7 +280,7 @@ function preparePlayback() {
   player.load(midi, trackToPart, parts.map((p) => p.name));
   // 拍の位置（メトロノーム用）
   const tm = midiTk.renderToTimemap({ includeMeasures: true }) as { tstamp: number; measureOn?: string; tempo?: number }[];
-  baseTempo = tm.find((e) => e.tempo)?.tempo || 120;
+  baseTempo = tm.find((e) => e.tempo)?.tempo || baseTempo;
   const starts = tm.filter((e) => e.measureOn).map((e) => e.tstamp / 1000);
   const beatsPer = measureBeats(starts.length);
   player.beatTimes = [];
@@ -261,6 +349,8 @@ async function openRecord(r: ScoreRecord) {
     transposeMode = 'custom';
   }
   $<HTMLSelectElement>('#transpose').value = transposeMode;
+  baseTempo = (fullDoc && firstTempo(fullDoc)) || 120;
+  setTempoFactor(r.view?.tempo || 1, false);
   player.loop = {};
   updateLoopButtons();
   undoStack = [];
@@ -274,6 +364,7 @@ async function openRecord(r: ScoreRecord) {
   refresh(false);
   renderCompareImages();
   void renderLibrary();
+  void requestWakeLock();
 }
 
 async function createRecord(title: string, format: 'musicxml' | 'other', data: string, extra: Partial<ScoreRecord> = {}) {
@@ -322,7 +413,7 @@ function scheduleSave() {
 async function saveNow() {
   if (!rec) return;
   if (fullDoc) rec.data = serialize(fullDoc);
-  rec.view = { partIds: shownParts, transpose: transposeMode === 'custom' ? `custom:${customSemis}` : transposeMode };
+  rec.view = { partIds: shownParts, transpose: transposeMode === 'custom' ? `custom:${customSemis}` : transposeMode, tempo: tempoFactor };
   await saveScore(rec);
 }
 
@@ -676,9 +767,10 @@ async function togglePlay() {
     return;
   }
   preparePlayback();
-  player.tempoFactor = parseInt($<HTMLInputElement>('#tempo').value, 10) / 100;
-  await player.play();
+  player.setTempoFactor(tempoFactor);
+  await player.play({ countIn: settings.countIn });
   updatePlayButton();
+  void requestWakeLock();
   cancelAnimationFrame(rafId);
   const tick = () => {
     updateCursor();
@@ -706,14 +798,130 @@ function updateCursor() {
 }
 
 function updatePlayButton() {
-  $('#btn-play').textContent = player.playing ? '⏸' : '▶';
-  if (!player.playing) cancelAnimationFrame(rafId);
+  const icon = player.playing ? '⏸' : '▶';
+  $('#btn-play').textContent = icon;
+  $('#focus-play').textContent = icon;
+  if (!player.playing) {
+    cancelAnimationFrame(rafId);
+    if (!player.clickOnly) $('#beat-dots').innerHTML = '';
+  }
+}
+
+// ---------- テンポ・メトロノーム ----------
+
+const MIN_BPM = 20;
+const MAX_BPM = 280;
+const currentBpm = () => Math.round(baseTempo * tempoFactor);
+
+/** 再生テンポを元のテンポに対する倍率で設定（再生中の音もメトロノームも同じテンポになる） */
+function setTempoFactor(f: number, save = true) {
+  f = Math.max(MIN_BPM / baseTempo, Math.min(MAX_BPM / baseTempo, f));
+  tempoFactor = Math.round(f * 1000) / 1000;
+  player.setTempoFactor(tempoFactor);
+  if (player.clickOnly) player.setClickOnly(currentBpm());
+  updateTempoLabel();
+  if (save && rec) scheduleSave();
+}
+
+function setBpm(bpm: number) {
+  setTempoFactor(Math.max(MIN_BPM, Math.min(MAX_BPM, bpm)) / baseTempo);
 }
 
 function updateTempoLabel() {
-  const f = parseInt($<HTMLInputElement>('#tempo').value, 10) / 100;
-  $('#tempo-label').textContent = `♩=${Math.round(baseTempo * f)}`;
-  $('#tempo').title = `元のテンポの ${Math.round(f * 100)}%`;
+  const bpm = currentBpm();
+  const pct = Math.round(tempoFactor * 100);
+  $('#tempo-label').textContent = `♩=${bpm}`;
+  $('#tempo-pct').textContent = pct === 100 ? '' : `${pct}%`;
+  $('#btn-tempo').classList.toggle('changed', pct !== 100);
+  $('#bpm-value').textContent = String(bpm);
+  $<HTMLInputElement>('#bpm-slider').value = String(bpm);
+  $('#orig-bpm').textContent = `♩=${Math.round(baseTempo)}`;
+  $('#tempo-note').textContent =
+    pct === 100 ? '再生する音もメトロノームも、このテンポで鳴ります。' : `元のテンポの ${pct}% で再生します（再生する音もメトロノームも同じテンポ）。`;
+  for (const b of $$('[data-pct]')) b.classList.toggle('active', parseInt(b.dataset.pct!, 10) === pct);
+}
+
+/** 今の位置の小節の拍数（メトロノームだけ鳴らすとき） */
+function beatsAtCursor(): number {
+  if (settings.clickBeats) return settings.clickBeats;
+  const beats = measureBeats(100000);
+  if (!beats.length) return 4;
+  const mi = Math.max(0, selectedMeasureIndex());
+  return beats[Math.min(mi, beats.length - 1)] || 4;
+}
+
+async function toggleClickOnly(on = !player.clickOnly) {
+  if (on) {
+    if (player.playing) {
+      player.pause();
+      updatePlayButton();
+    }
+    await player.startClickOnly(currentBpm(), beatsAtCursor());
+  } else {
+    player.stopClickOnly();
+    $('#beat-dots').innerHTML = '';
+  }
+  updateMetronomeButtons();
+}
+
+function updateMetronomeButtons() {
+  $('#btn-metronome').classList.toggle('active', player.metronome || player.clickOnly);
+  $('#btn-metronome').classList.toggle('clicking', player.clickOnly);
+  $('#btn-click-only').textContent = player.clickOnly ? '⏹ メトロノームを止める' : '▶ メトロノームだけ鳴らす';
+  $('#btn-click-only').classList.toggle('active', player.clickOnly);
+  $<HTMLInputElement>('#met-on').checked = player.metronome;
+}
+
+/** 拍ごとの表示（拍のランプと画面のふちの点滅） */
+function onBeat(beat: number, beats: number, accent: boolean) {
+  const dots = $('#beat-dots');
+  if (dots.childElementCount !== beats) dots.innerHTML = '<i></i>'.repeat(beats);
+  Array.from(dots.children).forEach((d, i) => d.classList.toggle('on', i === beat));
+  const m = $('#btn-metronome');
+  m.classList.remove('tick');
+  void m.offsetWidth;
+  m.classList.add('tick');
+  if (settings.beatFlash && (player.metronome || player.clickOnly || player.countingIn)) {
+    const f = $('#beat-flash');
+    f.classList.remove('go', 'strong');
+    void f.offsetWidth;
+    f.classList.add('go');
+    if (accent) f.classList.add('strong');
+  }
+}
+
+let taps: number[] = [];
+function tapTempo() {
+  const now = performance.now();
+  taps = taps.filter((t) => now - t < 2500);
+  taps.push(now);
+  if (taps.length >= 2) {
+    const iv = (taps[taps.length - 1] - taps[0]) / (taps.length - 1);
+    setBpm(Math.round(60000 / iv));
+    status(`♩=${currentBpm()}`);
+  } else {
+    status('続けて拍に合わせてタップしてください');
+  }
+}
+
+// ---------- 画面を暗くしない ----------
+
+let wakeLock: { release: () => Promise<void> } | undefined;
+async function requestWakeLock() {
+  if (!settings.wakeLock || !rec || wakeLock || document.visibilityState !== 'visible') return;
+  try {
+    const wl = (navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void>; addEventListener: (e: string, f: () => void) => void }> } }).wakeLock;
+    if (!wl) return;
+    const lock = await wl.request('screen');
+    wakeLock = lock;
+    lock.addEventListener('release', () => (wakeLock = undefined));
+  } catch {
+    /* 対応していない・許可されない */
+  }
+}
+function releaseWakeLock() {
+  void wakeLock?.release();
+  wakeLock = undefined;
 }
 
 function updateLoopButtons() {
@@ -945,6 +1153,9 @@ async function menuAction(act: string) {
       printScores(items);
       break;
     }
+    case 'edit':
+      toggleEdit(!editing);
+      break;
     case 'settings':
       openSettings();
       break;
@@ -958,10 +1169,9 @@ function openSettings() {
   $<HTMLInputElement>('#set-omr-url').value = getOmrUrl();
   $<HTMLInputElement>('#set-samples').checked = settings.samples;
   $<HTMLInputElement>('#set-multirest').checked = settings.multirest;
-  $<HTMLInputElement>('#set-mnum').checked = settings.mnum;
+  $<HTMLInputElement>('#set-wakelock').checked = settings.wakeLock;
   $<HTMLInputElement>('#set-follow').checked = settings.follow;
   $<HTMLSelectElement>('#set-spread').value = settings.spread;
-  $<HTMLSelectElement>('#set-theme').value = settings.theme;
   $('#set-omr-result').textContent = '';
   const dlg = $<HTMLDialogElement>('#dlg-settings');
   dlg.showModal();
@@ -969,15 +1179,14 @@ function openSettings() {
     setOmrUrl($<HTMLInputElement>('#set-omr-url').value);
     settings.samples = $<HTMLInputElement>('#set-samples').checked;
     settings.multirest = $<HTMLInputElement>('#set-multirest').checked;
-    settings.mnum = $<HTMLInputElement>('#set-mnum').checked;
+    settings.wakeLock = $<HTMLInputElement>('#set-wakelock').checked;
     settings.follow = $<HTMLInputElement>('#set-follow').checked;
     settings.spread = $<HTMLSelectElement>('#set-spread').value as Settings['spread'];
-    settings.theme = $<HTMLSelectElement>('#set-theme').value as Settings['theme'];
     saveSettings();
-    document.documentElement.dataset.theme = settings.theme;
+    if (settings.wakeLock) void requestWakeLock();
+    else releaseWakeLock();
     player.useSamples = settings.samples;
     view.opts.spread = settings.spread;
-    view.opts.mnum = settings.mnum;
     refresh(true);
   };
 }
@@ -1044,15 +1253,65 @@ function bindUi() {
     updateCursor();
     view.goToPage(1);
   };
-  $<HTMLInputElement>('#tempo').oninput = () => {
-    player.setTempoFactor(parseInt($<HTMLInputElement>('#tempo').value, 10) / 100);
-    updateTempoLabel();
+  // テンポ・メトロノーム
+  $('#btn-tempo').onclick = (e) => {
+    e.stopPropagation();
+    toggleSheet('sheet-tempo');
   };
-  $('#tempo').ondblclick = () => {
-    $<HTMLInputElement>('#tempo').value = '100';
-    player.setTempoFactor(1);
-    updateTempoLabel();
+  for (const b of $$('[data-bpm]')) {
+    // 長押しで連続して変える
+    let rep: number | undefined;
+    const step = () => setBpm(currentBpm() + parseInt(b.dataset.bpm!, 10));
+    b.addEventListener('pointerdown', () => {
+      step();
+      rep = window.setTimeout(function again() {
+        step();
+        rep = window.setTimeout(again, 90);
+      }, 450);
+    });
+    const end = () => window.clearTimeout(rep);
+    b.addEventListener('pointerup', end);
+    b.addEventListener('pointerleave', end);
+    b.addEventListener('pointercancel', end);
+  }
+  $<HTMLInputElement>('#bpm-slider').oninput = (e) => setBpm(parseInt((e.target as HTMLInputElement).value, 10));
+  for (const b of $$('[data-pct]')) b.addEventListener('click', () => setTempoFactor(parseInt(b.dataset.pct!, 10) / 100));
+  $('#btn-tap').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    tapTempo();
+  });
+  $('#btn-tempo-reset').onclick = () => setTempoFactor(1);
+  $<HTMLInputElement>('#met-on').checked = settings.metronome;
+  $<HTMLInputElement>('#met-countin').checked = settings.countIn;
+  $<HTMLInputElement>('#met-accent').checked = settings.accent;
+  $<HTMLInputElement>('#met-flash').checked = settings.beatFlash;
+  $<HTMLInputElement>('#met-volume').value = String(settings.metVolume);
+  $<HTMLSelectElement>('#met-beats').value = String(settings.clickBeats);
+  $<HTMLInputElement>('#met-on').onchange = (e) => setMetronome((e.target as HTMLInputElement).checked);
+  $<HTMLInputElement>('#met-countin').onchange = (e) => {
+    settings.countIn = (e.target as HTMLInputElement).checked;
+    saveSettings();
   };
+  $<HTMLInputElement>('#met-accent').onchange = (e) => {
+    settings.accent = player.accent = (e.target as HTMLInputElement).checked;
+    saveSettings();
+  };
+  $<HTMLInputElement>('#met-flash').onchange = (e) => {
+    settings.beatFlash = (e.target as HTMLInputElement).checked;
+    saveSettings();
+  };
+  $<HTMLInputElement>('#met-volume').oninput = (e) => {
+    settings.metVolume = player.metronomeVolume = parseFloat((e.target as HTMLInputElement).value);
+    saveSettings();
+  };
+  $<HTMLSelectElement>('#met-beats').onchange = (e) => {
+    settings.clickBeats = parseInt((e.target as HTMLSelectElement).value, 10);
+    saveSettings();
+    if (player.clickOnly) player.setClickOnly(currentBpm(), beatsAtCursor());
+  };
+  $('#btn-click-only').onclick = () => void toggleClickOnly();
+  updateTempoLabel();
+  updateMetronomeButtons();
   $('#btn-loop-a').onclick = () => {
     player.loop.a = player.loop.a === undefined ? player.position : undefined;
     if (player.loop.a !== undefined && player.loop.b !== undefined && player.loop.b <= player.loop.a) player.loop.b = undefined;
@@ -1065,13 +1324,13 @@ function bindUi() {
     updateLoopButtons();
     status(player.loop.b !== undefined ? 'ループ（A→B）を設定しました' : 'ループを解除しました');
   };
+  // メトロノームボタン：再生中・楽譜があるときは「再生に合わせて鳴らす」の切り替え、
+  // 楽譜がないときはメトロノームだけ鳴らす
   $('#btn-metronome').onclick = () => {
-    player.metronome = !player.metronome;
-    $('#btn-metronome').classList.toggle('active', player.metronome);
-    if (player.playing) {
-      player.pause();
-      void player.play();
-    }
+    if (player.clickOnly) return void toggleClickOnly(false);
+    if (!rec) return void toggleClickOnly(true);
+    setMetronome(!player.metronome);
+    status(player.metronome ? 'メトロノーム：オン（再生に合わせて鳴ります）' : 'メトロノーム：オフ');
   };
 
   // 表示
@@ -1097,24 +1356,64 @@ function bindUi() {
     refresh(true);
     scheduleSave();
   };
-  $('#btn-mode').onclick = () => {
-    settings.mode = settings.mode === 'page' ? 'scroll' : 'page';
-    view.opts.mode = settings.mode;
-    document.body.classList.toggle('mode-scroll', settings.mode === 'scroll');
-    $('#btn-mode').textContent = settings.mode === 'page' ? '📄' : '📜';
-    saveSettings();
-    view.relayout();
+  // 表示シート
+  $('#btn-view').onclick = (e) => {
+    e.stopPropagation();
+    toggleSheet('sheet-view');
   };
-  $('#btn-mode').textContent = settings.mode === 'page' ? '📄' : '📜';
-  const zoom = (d: number) => {
-    settings.zoom = Math.max(15, Math.min(120, settings.zoom + d));
-    view.opts.zoom = settings.zoom;
+  for (const b of $$('#seg-mode [data-mode]')) b.addEventListener('click', () => setMode(b.dataset.mode as Settings['mode']));
+  $('#zoom-in2').onclick = () => zoomBy(5);
+  $('#zoom-out2').onclick = () => zoomBy(-5);
+  $('#btn-zoom-in').onclick = () => zoomBy(5);
+  $('#btn-zoom-out').onclick = () => zoomBy(-5);
+  $<HTMLSelectElement>('#set-names').value = settings.noteNames;
+  $<HTMLSelectElement>('#set-names').onchange = (e) => {
+    settings.noteNames = (e.target as HTMLSelectElement).value as NameStyle;
+    // ドイツ音名・日本音名は実音で使うことが多い
+    if (settings.noteNames === 'german' || settings.noteNames === 'iroha') settings.noteNamesConcert = true;
     saveSettings();
-    view.relayout();
-    status(`倍率 ${settings.zoom}%`);
+    syncViewSheet();
+    refresh(true);
   };
-  $('#btn-zoom-in').onclick = () => zoom(5);
-  $('#btn-zoom-out').onclick = () => zoom(-5);
+  for (const b of $$('#seg-names-pitch [data-np]')) b.addEventListener('click', () => {
+    settings.noteNamesConcert = b.dataset.np === 'concert';
+    if (settings.noteNames === 'off') {
+      settings.noteNames = 'doremi';
+      $<HTMLSelectElement>('#set-names').value = 'doremi';
+    }
+    saveSettings();
+    syncViewSheet();
+    refresh(true);
+  });
+  $<HTMLInputElement>('#set-keyhint').onchange = (e) => {
+    settings.keyHint = (e.target as HTMLInputElement).checked;
+    saveSettings();
+    refresh(true);
+  };
+  $<HTMLInputElement>('#set-mnum2').onchange = (e) => {
+    settings.mnum = view.opts.mnum = (e.target as HTMLInputElement).checked;
+    saveSettings();
+    refresh(true);
+  };
+  for (const b of $$('#seg-theme [data-theme]')) b.addEventListener('click', () => {
+    settings.theme = b.dataset.theme as Settings['theme'];
+    document.documentElement.dataset.theme = settings.theme;
+    saveSettings();
+    syncViewSheet();
+  });
+  $('#btn-focus').onclick = () => setFocus(true);
+  $('#btn-focus2').onclick = () => setFocus(true);
+  $('#focus-exit').onclick = () => setFocus(false);
+  $('#focus-play').onclick = () => void togglePlay();
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && document.body.classList.contains('focus')) setFocus(false);
+  });
+  for (const b of $$('[data-close-sheet]')) b.addEventListener('click', () => closeSheets());
+  document.addEventListener('pointerdown', (e) => {
+    const t = e.target as HTMLElement;
+    if (!t.closest('.sheet, #btn-tempo, #btn-view')) closeSheets();
+  });
+  syncViewSheet();
   $('#btn-panel').onclick = () => {
     const p = $('#panel');
     if (!p.hidden && !$('#tab-parts').hidden) p.hidden = true;
@@ -1218,6 +1517,11 @@ function bindUi() {
     swiped = false;
   });
   score.addEventListener('pointerup', (e) => {
+    if (pinching || Date.now() - pinchEnded < 300) {
+      swiped = true;
+      setTimeout(() => (swiped = false), 50);
+      return;
+    }
     const dx = e.clientX - sx;
     const dy = e.clientY - sy;
     if (settings.mode === 'page' && !editing && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
@@ -1228,6 +1532,45 @@ function bindUi() {
       setTimeout(() => (swiped = false), 50);
     }
   });
+
+  // 2本指で拡大・縮小
+  let pinching = false;
+  let pinchEnded = 0;
+  let d0 = 0;
+  let z0 = 0;
+  let scaleNow = 1;
+  const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  score.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      pinching = true;
+      d0 = dist(e.touches);
+      z0 = settings.zoom;
+      scaleNow = 1;
+      const r = score.getBoundingClientRect();
+      const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left + score.scrollLeft;
+      const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top + score.scrollTop;
+      score.style.transformOrigin = `${cx}px ${cy}px`;
+    }
+  }, { passive: true });
+  score.addEventListener('touchmove', (e) => {
+    if (!pinching || e.touches.length !== 2) return;
+    e.preventDefault();
+    const target = Math.max(15, Math.min(120, z0 * (dist(e.touches) / d0)));
+    scaleNow = target / z0;
+    score.style.transform = `scale(${scaleNow})`;
+  }, { passive: false });
+  const pinchEnd = () => {
+    if (!pinching) return;
+    pinching = false;
+    pinchEnded = Date.now();
+    score.style.transform = '';
+    const z = Math.round(z0 * scaleNow);
+    if (Math.abs(z - settings.zoom) >= 2) zoomBy(z - settings.zoom);
+  };
+  score.addEventListener('touchend', (e) => {
+    if (e.touches.length < 2) pinchEnd();
+  });
+  score.addEventListener('touchcancel', pinchEnd);
 
   // キーボード
   document.addEventListener('keydown', onKey);
@@ -1273,7 +1616,77 @@ function bindUi() {
   window.addEventListener('beforeunload', () => void saveNow());
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') void saveNow();
+    else void requestWakeLock();
   });
+  // 最初のタッチで画面を暗くしない設定を有効にする（ブラウザはユーザー操作が必要）
+  document.addEventListener('pointerdown', () => void requestWakeLock(), { once: false, passive: true });
+}
+
+// ---------- 表示シート・全画面 ----------
+
+function toggleSheet(id: string) {
+  const el = $('#' + id);
+  const open = el.hidden;
+  closeSheets();
+  el.hidden = !open;
+  $('#menu').hidden = true;
+  if (open && id === 'sheet-view') syncViewSheet();
+  if (open && id === 'sheet-tempo') {
+    updateTempoLabel();
+    updateMetronomeButtons();
+  }
+}
+
+function closeSheets() {
+  for (const s of $$('.sheet')) s.hidden = true;
+}
+
+function syncViewSheet() {
+  for (const b of $$('#seg-mode [data-mode]')) b.classList.toggle('active', b.dataset.mode === settings.mode);
+  for (const b of $$('#seg-theme [data-theme]')) b.classList.toggle('active', b.dataset.theme === settings.theme);
+  for (const b of $$('#seg-names-pitch [data-np]'))
+    b.classList.toggle('active', settings.noteNames !== 'off' && (b.dataset.np === 'concert') === settings.noteNamesConcert);
+  $<HTMLSelectElement>('#set-names').value = settings.noteNames;
+  $<HTMLInputElement>('#set-keyhint').checked = settings.keyHint;
+  $<HTMLInputElement>('#set-mnum2').checked = settings.mnum;
+  $('#zoom-value').textContent = `${settings.zoom}%`;
+}
+
+function setMode(mode: Settings['mode']) {
+  settings.mode = mode;
+  view.opts.mode = mode;
+  document.body.classList.toggle('mode-scroll', mode === 'scroll');
+  saveSettings();
+  syncViewSheet();
+  view.relayout();
+}
+
+function zoomBy(d: number) {
+  settings.zoom = Math.max(15, Math.min(120, settings.zoom + d));
+  view.opts.zoom = settings.zoom;
+  saveSettings();
+  syncViewSheet();
+  view.relayout();
+  status(`大きさ ${settings.zoom}%`);
+}
+
+function setMetronome(on: boolean) {
+  settings.metronome = player.metronome = on;
+  saveSettings();
+  updateMetronomeButtons();
+}
+
+function setFocus(on: boolean) {
+  document.body.classList.toggle('focus', on);
+  $('#focus-bar').hidden = !on;
+  closeSheets();
+  try {
+    if (on && !document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+    if (!on && document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+  } catch {
+    /* iPhone の Safari などは全画面 API がない（ツールバーを隠すだけ） */
+  }
+  setTimeout(() => view.relayout(), 50);
 }
 
 /** タップ位置に一番近い音符・休符（白玉の中や五線の上をタップしても選べるように） */
@@ -1375,6 +1788,10 @@ function onKey(e: KeyboardEvent) {
     void togglePlay();
   } else if (e.key === 'Home') {
     $('#btn-rewind').click();
+  } else if (!editing && !ctrl && (e.key === 'm' || e.key === 'M')) {
+    $('#btn-metronome').click();
+  } else if (e.key === 'Escape' && document.body.classList.contains('focus')) {
+    setFocus(false);
   } else if (!editing && ['ArrowRight', 'PageDown', 'ArrowDown'].includes(e.key)) {
     e.preventDefault();
     view.next();

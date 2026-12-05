@@ -25,6 +25,7 @@ export interface ViewOptions {
   sounding: boolean; // 実音表示
   spread: 'auto' | 'one' | 'two';
   mnum: boolean; // すべての小節に小節番号
+  lyricSize?: number; // 歌詞（音名表示）の文字の大きさ
 }
 
 export class ScoreView {
@@ -41,6 +42,8 @@ export class ScoreView {
   private selected?: string;
   onPageChange?: () => void;
   onRendered?: () => void;
+  /** 1ページ描画するたびに呼ばれる（実音の調の表示などを書き足す） */
+  onPageRendered?: (div: HTMLElement) => void;
 
   constructor(el: HTMLElement, opts: ViewOptions) {
     this.el = el;
@@ -86,6 +89,7 @@ export class ScoreView {
       stemWidth: 0.25,
       staffLineWidth: 0.18,
       mnumInterval: this.opts.mnum ? 1 : 0,
+      lyricSize: this.opts.lyricSize ?? 4.5,
       condense: 'auto',
       condenseFirstPage: false,
       xmlIdSeed: 1,
@@ -159,6 +163,7 @@ export class ScoreView {
         }
         this.el.appendChild(div);
         this.pageEls.push(div);
+        if (div.dataset.page) this.onPageRendered?.(div);
       }
     } else {
       // スクロール：ページの枠だけ作って見えたら描画
@@ -193,6 +198,7 @@ export class ScoreView {
     div.innerHTML = this.tk.renderToSVG(p);
     div.dataset.rendered = '1';
     div.style.minHeight = '';
+    this.onPageRendered?.(div);
     this.reapplyClasses();
   }
 
