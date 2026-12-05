@@ -343,6 +343,13 @@ function updatePageIndicator() {
   }
   const p = view.currentPage();
   const c = view.columns;
+  const paged = settings.mode === 'page';
+  const atStart = paged && p <= 1;
+  const atEnd = paged && p + c > view.pageCount;
+  $<HTMLButtonElement>('#turn-prev').disabled = atStart;
+  $<HTMLButtonElement>('#pn-prev').disabled = atStart;
+  $<HTMLButtonElement>('#turn-next').disabled = atEnd;
+  $<HTMLButtonElement>('#pn-next').disabled = atEnd;
   el.textContent = c === 2 && p + 1 <= view.pageCount ? `${p}-${p + 1} / ${view.pageCount}` : `${p} / ${view.pageCount}`;
 }
 
@@ -353,6 +360,8 @@ async function openRecord(r: ScoreRecord) {
   player.stop();
   updatePlayButton();
   rec = r;
+  closePops();
+  player.loop = {};
   localStorage.setItem('lastScore', r.id);
   fullDoc = undefined;
   harmData = undefined;
@@ -790,6 +799,7 @@ async function togglePlay() {
     updatePlayButton();
     return;
   }
+  closePops();
   preparePlayback();
   player.setTempoFactor(tempoFactor);
   await player.play({ countIn: settings.countIn });
@@ -954,7 +964,8 @@ function updateLoopButtons() {
   $('#btn-loop-b').classList.toggle('active', player.loop.b !== undefined);
 }
 
-function seekToElement(id: string): number {
+/** 要素の再生開始時刻（ミリ秒）。わからなければ -1 */
+function timeOf(id: string): number {
   preparePlayback();
   let t = -1;
   try {
@@ -963,20 +974,277 @@ function seekToElement(id: string): number {
   } catch {
     /* noop */
   }
-  if (t === undefined || t < 0 || isNaN(t)) {
+  // 見つからない要素は 0 が返ることがあるので、0 のときは表示中の楽譜でも確かめる
+  if (t === undefined || !(t > 0)) {
     try {
-      t = view.tk.getTimeForElement(id) as number;
+      const v = view.tk.getTimeForElement(id) as number;
+      if (v > 0 || t === undefined || !(t >= 0)) t = v;
     } catch {
       /* noop */
     }
   }
-  if (t === undefined || t < 0 || isNaN(t)) return -1;
-  player.seek(t / 1000);
+  return t === undefined || t < 0 || isNaN(t) ? -1 : t;
+}
+
+function seekMs(t: number) {
+  player.seek(Math.max(0, t) / 1000);
   if (!player.playing) {
     lastCursorMs = -1;
     updateCursor();
   }
+}
+
+function seekToElement(id: string): number {
+  const t = timeOf(id);
+  if (t >= 0) seekMs(t);
   return t;
+}
+
+// ---------- ページ送り・小節から再生 ----------
+
+function turnPage(dir: 1 | -1) {
+  closePops();
+  if (dir > 0) view.next();
+  else view.prev();
+  updatePageIndicator();
+}
+
+function closePops() {
+  $('#measure-pop').hidden = true;
+  $('#jump-pop').hidden = true;
+}
+
+/** 画面上の位置にある小節（なければ近くの小節） */
+function measureAt(x: number, y: number): Element | undefined {
+  let best: Element | undefined;
+  let bestD = Infinity;
+  for (const m of Array.from(document.querySelectorAll('#score g.measure'))) {
+    const r = m.getBoundingClientRect();
+    if (!r.width) continue;
+    const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    const d = Math.hypot(dx, dy);
+    if (d < bestD) {
+      bestD = d;
+      best = m;
+    }
+  }
+  return bestD <= 30 ? best : undefined;
+}
+
+/** 小節の始まりの時刻（ミリ秒） */
+function measureStartMs(m: Element): number {
+  let best = Infinity;
+  for (const n of Array.from(m.querySelectorAll('g.note, g.rest, g.mRest, g.multiRest'))) {
+    const t = timeOf(n.id);
+    if (t >= 0 && t < best) best = t;
+  }
+  if (best === Infinity) {
+    try {
+      const t = view.tk.getTimeForElement(m.id) as number;
+      if (t >= 0) best = t;
+    } catch {
+      /* noop */
+    }
+  }
+  return best === Infinity ? -1 : best;
+}
+
+/** 小節の終わり（次の小節の始まり）の時刻（ミリ秒） */
+function measureEndMs(startMs: number): number {
+  const at = (t: number) => {
+    try {
+      return (midiTk.getElementsAtTime(Math.round(t)) as { measure?: string }).measure || undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const m0 = at(startMs + 1);
+  let lo = startMs;
+  let hi = -1;
+  for (let t = startMs + 100; t < startMs + 60000; t += 100) {
+    const m = at(t);
+    if (m && m !== m0) {
+      hi = t;
+      break;
+    }
+    lo = t;
+  }
+  if (hi < 0) return player.duration * 1000;
+  while (hi - lo > 2) {
+    const mid = (lo + hi) / 2;
+    const m = at(mid);
+    if (m && m !== m0) hi = mid;
+    else lo = mid;
+  }
+  return Math.round(hi);
+}
+
+function measureLabel(m: Element): string {
+  try {
+    const n = (view.tk.getElementAttr(m.id) as { n?: string }).n;
+    return n ? `${n}小節` : '';
+  } catch {
+    return '';
+  }
+}
+
+let popMeasure: { el: Element; start: number; label: string } | undefined;
+let loopLabel = { a: '', b: '' };
+let lastTap = { id: '', time: 0 };
+let popOpenedAt = 0;
+
+/** 楽譜をタップしたとき（編集モード以外） */
+function onScoreTap(x: number, y: number, noteEl: Element | null | undefined) {
+  const m = (noteEl?.closest('g.measure') as Element | null) || measureAt(x, y);
+  if (!m) {
+    closePops();
+    return;
+  }
+  const start = measureStartMs(m);
+  if (start < 0) return;
+  const now = Date.now();
+  const dbl = lastTap.id === m.id && now - lastTap.time < 400;
+  lastTap = { id: m.id, time: dbl ? 0 : now };
+  $('#jump-pop').hidden = true;
+  if (player.playing) {
+    // 再生中はタップした小節へジャンプ（再生は続ける）
+    seekMs(start);
+    $('#measure-pop').hidden = true;
+    return;
+  }
+  seekMs(start);
+  if (dbl) {
+    $('#measure-pop').hidden = true;
+    void togglePlay();
+    return;
+  }
+  openMeasurePop(m, start, x, y);
+  if (settings.harmony) {
+    const t = noteEl ? timeOf(noteEl.id) : start;
+    if (t >= 0) showHarmony(t, true);
+  }
+}
+
+function openMeasurePop(m: Element, start: number, x: number, _y: number) {
+  const label = measureLabel(m);
+  popMeasure = { el: m, start, label };
+  const pop = $('#measure-pop');
+  $('#mp-label').textContent = label;
+  $('#mp-loop-off').hidden = player.loop.a === undefined && player.loop.b === undefined;
+  pop.hidden = false;
+  popOpenedAt = Date.now();
+  const wrap = $('#score-wrap').getBoundingClientRect();
+  const r = m.getBoundingClientRect();
+  const pw = pop.offsetWidth;
+  const ph = pop.offsetHeight;
+  let left = x - wrap.left - pw / 2;
+  left = Math.max(8, Math.min(wrap.width - pw - 8, left));
+  // 小節の上に出す（入らなければ下）
+  let top = r.top - wrap.top - ph - 8;
+  if (top < 8) top = Math.min(wrap.height - ph - 56, r.bottom - wrap.top + 8);
+  if (top < 8) top = 8;
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+}
+
+function setLoopFromPop(which: 'a' | 'b') {
+  if (!popMeasure) return;
+  const { start, label } = popMeasure;
+  if (which === 'a') {
+    player.loop.a = start / 1000;
+    loopLabel.a = label;
+    if (player.loop.b !== undefined && player.loop.b <= player.loop.a) player.loop.b = undefined;
+    seekMs(start);
+    status(player.loop.b !== undefined ? `${label}〜${loopLabel.b}を繰り返します` : `${label}から繰り返します。終わりの小節をタップして「ここまで ⟳」を押してください`);
+  } else {
+    const end = measureEndMs(start) / 1000;
+    if (player.loop.a === undefined || player.loop.a >= end) {
+      player.loop.a = start / 1000;
+      loopLabel.a = label;
+    }
+    player.loop.b = end;
+    loopLabel.b = label;
+    seekMs(player.loop.a * 1000);
+    status(loopLabel.a === label ? `${label}を繰り返します（▶で再生）` : `${loopLabel.a}〜${label}を繰り返します（▶で再生）`);
+  }
+  updateLoopButtons();
+  $('#measure-pop').hidden = true;
+}
+
+/** 小節番号へ移動（全パートのうち最初に始まる音の位置） */
+function goToMeasure(num: string): boolean {
+  if (!fullDoc) return false;
+  let t = Infinity;
+  for (const part of kids(fullDoc.documentElement, 'part')) {
+    const ms = kids(part, 'measure');
+    const idx = ms.findIndex((x) => x.getAttribute('number') === num);
+    if (idx < 0) continue;
+    // 休符（全休符は再生データ上で別の要素になる）ではなく音符で調べる
+    const n = ms[idx].querySelector('note[id]:has(pitch), note[id]:has(unpitched)');
+    if (!n) continue;
+    const x = timeOf(n.getAttribute('id')!);
+    if (x < 0 || (x === 0 && idx > 0)) continue;
+    if (x < t) t = x;
+  }
+  if (t === Infinity) return false;
+  try {
+    const els = view.tk.getElementsAtTime(Math.round(t) + 1) as { page?: number };
+    if (els.page && els.page > 0) view.goToPage(els.page);
+  } catch {
+    /* noop */
+  }
+  seekMs(t);
+  updatePageIndicator();
+  return true;
+}
+
+function rehearsalMarks(): { label: string; measure: string }[] {
+  if (!fullDoc) return [];
+  const out: { label: string; measure: string }[] = [];
+  const seen = new Set<string>();
+  for (const part of kids(fullDoc.documentElement, 'part')) {
+    for (const m of kids(part, 'measure')) {
+      for (const r of Array.from(m.querySelectorAll('direction-type > rehearsal'))) {
+        const label = (r.textContent || '').trim();
+        const num = m.getAttribute('number') || '';
+        if (!label || seen.has(label + '@' + num)) continue;
+        seen.add(label + '@' + num);
+        out.push({ label, measure: num });
+      }
+    }
+    if (out.length) break; // 1パート分で十分
+  }
+  return out;
+}
+
+function openJump() {
+  if (!rec || !view.pageCount) return;
+  const pop = $('#jump-pop');
+  if (!pop.hidden) {
+    pop.hidden = true;
+    return;
+  }
+  $('#measure-pop').hidden = true;
+  const range = $<HTMLInputElement>('#jp-page');
+  range.max = String(view.pageCount);
+  range.value = String(view.currentPage());
+  $('#jp-page-label').textContent = `${range.value} / ${view.pageCount} ページ`;
+  const marks = rehearsalMarks();
+  $('#jp-marks-wrap').hidden = !marks.length;
+  const box = $('#jp-marks');
+  box.innerHTML = '';
+  for (const mk of marks) {
+    const b = document.createElement('button');
+    b.innerHTML = `${esc(mk.label)}<small>${esc(mk.measure)}</small>`;
+    b.title = `${mk.measure}小節`;
+    b.onclick = () => {
+      goToMeasure(mk.measure);
+      pop.hidden = true;
+    };
+    box.appendChild(b);
+  }
+  pop.hidden = false;
 }
 
 // ---------- 原本との比較 ----------
@@ -1598,48 +1866,112 @@ function bindUi() {
       }
       return;
     }
-    const target = noteEl || t.closest('g.measure');
-    if (target) {
-      const id = target.classList.contains('measure') ? target.querySelector('g.note, g.rest, g.mRest')?.id || target.id : target.id;
-      const t = seekToElement(id);
-      if (settings.harmony && t >= 0) showHarmony(t, true);
-    }
+    onScoreTap(e.clientX, e.clientY, noteEl);
   });
-  $('#turn-next').onclick = () => {
-    view.next();
+  $('#turn-next').onclick = () => turnPage(1);
+  $('#turn-prev').onclick = () => turnPage(-1);
+  $('#pn-next').onclick = () => turnPage(1);
+  $('#pn-prev').onclick = () => turnPage(-1);
+  $('#page-indicator').onclick = () => openJump();
+  $('#mp-play').onclick = () => {
+    $('#measure-pop').hidden = true;
+    if (popMeasure) seekMs(popMeasure.start);
+    if (!player.playing) void togglePlay();
+  };
+  $('#mp-a').onclick = () => setLoopFromPop('a');
+  $('#mp-b').onclick = () => setLoopFromPop('b');
+  $('#mp-loop-off').onclick = () => {
+    player.loop = {};
+    updateLoopButtons();
+    $('#measure-pop').hidden = true;
+    status('反復を解除しました');
+  };
+  $('#mp-close').onclick = () => ($('#measure-pop').hidden = true);
+  $('#jp-close').onclick = () => ($('#jump-pop').hidden = true);
+  const jpPage = $<HTMLInputElement>('#jp-page');
+  jpPage.oninput = () => ($('#jp-page-label').textContent = `${jpPage.value} / ${view.pageCount} ページ`);
+  jpPage.onchange = () => {
+    view.goToPage(parseInt(jpPage.value, 10));
     updatePageIndicator();
   };
-  $('#turn-prev').onclick = () => {
-    view.prev();
+  $('#jp-first').onclick = () => {
+    view.goToPage(1);
+    jpPage.value = '1';
+    jpPage.dispatchEvent(new Event("input"));
     updatePageIndicator();
   };
-  score.addEventListener('scroll', () => updatePageIndicator(), { passive: true });
+  $('#jp-last').onclick = () => {
+    view.goToPage(view.pageCount);
+    jpPage.value = String(view.pageCount);
+    jpPage.dispatchEvent(new Event("input"));
+    updatePageIndicator();
+  };
+  $('#jp-form').onsubmit = (e) => {
+    e.preventDefault();
+    const v = $<HTMLInputElement>('#jp-measure').value.trim();
+    if (!v) return;
+    if (goToMeasure(v)) {
+      $('#jump-pop').hidden = true;
+      $<HTMLInputElement>('#jp-measure').blur();
+    } else status(`${v}小節が見つかりません`, { error: true });
+  };
+  score.addEventListener('scroll', () => {
+    updatePageIndicator();
+    // 再生位置に合わせた自動スクロールでは閉じない
+    if (Date.now() - popOpenedAt > 700) $('#measure-pop').hidden = true;
+  }, { passive: true });
 
   // スワイプでページめくり
   let sx = 0;
   let sy = 0;
   let swiped = false;
+  const markSwiped = () => {
+    swiped = true;
+    setTimeout(() => (swiped = false), 80);
+  };
+  const isSwipe = (dx: number, dy: number) => settings.mode === 'page' && !editing && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5;
   score.addEventListener('pointerdown', (e) => {
     sx = e.clientX;
     sy = e.clientY;
     swiped = false;
   });
   score.addEventListener('pointerup', (e) => {
-    if (pinching || Date.now() - pinchEnded < 300) {
-      swiped = true;
-      setTimeout(() => (swiped = false), 50);
-      return;
-    }
+    if (pinching || Date.now() - pinchEnded < 300) return markSwiped();
+    // マウスのドラッグ（タッチは下の touchend で判定：ブラウザのスクロールに取られないように）
+    if (e.pointerType !== 'mouse') return;
     const dx = e.clientX - sx;
-    const dy = e.clientY - sy;
-    if (settings.mode === 'page' && !editing && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      swiped = true;
-      if (dx < 0) view.next();
-      else view.prev();
-      updatePageIndicator();
-      setTimeout(() => (swiped = false), 50);
+    if (isSwipe(dx, e.clientY - sy)) {
+      markSwiped();
+      turnPage(dx < 0 ? 1 : -1);
     }
   });
+  let tx = 0;
+  let ty = 0;
+  let tt = 0;
+  let tScroll = 0;
+  let tMulti = false;
+  score.addEventListener('touchstart', (e) => {
+    if (e.touches.length > 1) {
+      tMulti = true;
+      return;
+    }
+    tMulti = false;
+    tx = e.touches[0].clientX;
+    ty = e.touches[0].clientY;
+    tt = Date.now();
+    tScroll = score.scrollLeft;
+  }, { passive: true });
+  score.addEventListener('touchend', (e) => {
+    if (tMulti || e.touches.length || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - tx;
+    const dy = e.changedTouches[0].clientY - ty;
+    // 拡大して横にスクロールしたときはページをめくらない
+    if (Math.abs(score.scrollLeft - tScroll) > 2) return;
+    if (Date.now() - tt < 800 && isSwipe(dx, dy)) {
+      markSwiped();
+      turnPage(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
 
   // 2本指で拡大・縮小
   let pinching = false;
@@ -2125,16 +2457,16 @@ function onKey(e: KeyboardEvent) {
     $('#btn-rewind').click();
   } else if (!editing && !ctrl && (e.key === 'm' || e.key === 'M')) {
     $('#btn-metronome').click();
+  } else if (e.key === 'Escape' && (!$('#measure-pop').hidden || !$('#jump-pop').hidden)) {
+    closePops();
   } else if (e.key === 'Escape' && document.body.classList.contains('focus')) {
     setFocus(false);
   } else if (!editing && ['ArrowRight', 'PageDown', 'ArrowDown'].includes(e.key)) {
     e.preventDefault();
-    view.next();
-    updatePageIndicator();
+    turnPage(1);
   } else if (!editing && ['ArrowLeft', 'PageUp', 'ArrowUp'].includes(e.key)) {
     e.preventDefault();
-    view.prev();
-    updatePageIndicator();
+    turnPage(-1);
   } else if (ctrl && (e.key === 'z' || e.key === 'Z')) {
     e.preventDefault();
     undo();

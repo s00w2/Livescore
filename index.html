@@ -85,7 +85,33 @@
         <div id="score" tabindex="0"></div>
         <button id="turn-prev" class="turn" aria-label="前のページ">‹</button>
         <button id="turn-next" class="turn" aria-label="次のページ">›</button>
-        <div id="page-indicator"></div>
+        <div id="page-nav">
+          <button id="pn-prev" aria-label="前のページ">‹</button>
+          <button id="page-indicator" title="ページ・小節・練習番号へ移動"></button>
+          <button id="pn-next" aria-label="次のページ">›</button>
+        </div>
+        <div id="measure-pop" class="mpop" hidden>
+          <span id="mp-label"></span>
+          <button id="mp-play" class="primary">▶ ここから再生</button>
+          <button id="mp-a" title="この小節から繰り返す">⟲ ここから</button>
+          <button id="mp-b" title="この小節まで繰り返す">ここまで ⟳</button>
+          <button id="mp-loop-off" hidden>反復を解除</button>
+          <button id="mp-close" aria-label="閉じる">✕</button>
+        </div>
+        <div id="jump-pop" class="jpop" hidden>
+          <div class="sheet-head"><strong>移動</strong><button id="jp-close" aria-label="閉じる">✕</button></div>
+          <div class="jp-row">
+            <button id="jp-first" title="最初のページ">⏮</button>
+            <input id="jp-page" type="range" min="1" max="1" step="1" />
+            <button id="jp-last" title="最後のページ">⏭</button>
+          </div>
+          <div class="jp-page-label" id="jp-page-label"></div>
+          <form id="jp-form" class="jp-row">
+            <label>小節番号 <input id="jp-measure" type="number" inputmode="numeric" min="0" /></label>
+            <button type="submit" class="primary">へ移動</button>
+          </form>
+          <div id="jp-marks-wrap"><div class="jp-sub">練習番号</div><div id="jp-marks" class="jp-marks"></div></div>
+        </div>
         <div id="empty" class="empty">
           <h1>FumenLive</h1>
           <p>吹奏楽のための楽譜ビューア</p>
@@ -401,6 +427,7 @@
           <li><b>実音の調</b>：移調楽器の楽譜では、調号のそばに「実音 B♭」のように、合奏全体の調を表示します。</li>
           <li><b>スマホ・タブレット</b>：2本指で拡大・縮小、左右にスワイプでページめくり。「⛶」で楽譜だけの全画面表示。</li>
           <li><b>読み取りチェック</b>：PDF・画像から読み取ると、拍の数が合わない小節・1パートだけ違う調号や拍子・楽器の音域外の音・読み取り結果が食い違った小節を自動で探して「チェック」タブ（⚠）に一覧表示します。確実に直せるものは自動で直します。タップで原本と並べて確認できます。</li>
+          <li><b>ページ・再生位置</b>：画面の左右の端をタップ、左右にスワイプ、または下の ‹ › でページ送り。ページ番号をタップするとページ・小節番号・練習番号へ移動できます。楽譜の小節をタップすると「▶ ここから再生」「⟲ ここから／ここまで ⟳（反復練習）」が出ます。小節をダブルタップするとすぐにその小節から再生します（再生中はタップした小節へジャンプ）。Bluetooth のページめくりペダル（→ / PageDown キー）も使えます。</li>
           <li><b>編集</b>：✎ を押して音符を選び、パネルやキーボードで修正。OMRの誤りはここで直します。⇆ で原本と見比べられます。</li>
           <li><b>保存</b>：楽譜はこの端末のブラウザに自動保存されます（☰ ライブラリ）。</li>
         </ul>
