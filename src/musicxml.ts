@@ -256,7 +256,7 @@ function hasAnyAccidentalMarks(doc: Document): boolean {
 
 // ---------- 臨時記号 ----------
 
-function keyAlterMap(fifths: number): Record<string, number> {
+export function keyAlterMap(fifths: number): Record<string, number> {
   const map: Record<string, number> = {};
   if (fifths > 0) SHARP_ORDER.slice(0, fifths).forEach((s) => (map[s] = 1));
   if (fifths < 0) FLAT_ORDER.slice(0, -fifths).forEach((s) => (map[s] = -1));

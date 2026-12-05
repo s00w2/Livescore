@@ -71,7 +71,7 @@ let activeUrl = '';
  * 使える OMR サーバーを探す。設定された URL → 同じ PC の FumenLive OMR の順に試す。
  * 見つかったものを以降の認識に使う（設定は不要）。
  */
-export async function findServer(): Promise<{ ok: boolean; message: string; url?: string }> {
+export async function findServer(): Promise<{ ok: boolean; message: string; url?: string; engines?: string[] }> {
   const candidates = [...new Set([getOmrUrl(), LOCAL_OMR_URL].filter(Boolean))];
   let last = '';
   for (const url of candidates) {
@@ -92,24 +92,43 @@ export async function findServer(): Promise<{ ok: boolean; message: string; url?
   };
 }
 
-export async function checkServer(url = getOmrUrl(), timeoutMs = 8000): Promise<{ ok: boolean; message: string }> {
+export async function checkServer(url = getOmrUrl(), timeoutMs = 8000): Promise<{ ok: boolean; message: string; engines?: string[] }> {
   if (!url) return { ok: false, message: 'OMRサーバーのURLが設定されていません' };
   try {
     const r = await fetch(url + '/health', { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
     if (!r.ok) return { ok: false, message: `サーバーエラー (${r.status})` };
     const j = await r.json();
-    return { ok: true, message: `接続OK（${j.engine || 'homr'} ${j.version || ''}）` };
+    const engines: string[] = j.engines || [j.engine || 'homr'];
+    return { ok: true, message: `接続OK（${engines.join(' + ')}）`, engines };
   } catch (e) {
     return { ok: false, message: '接続できません: ' + (e as Error).message };
   }
 }
 
-/** 1 ページを認識。サーバー側はジョブ方式（長時間の処理でもタイムアウトしにくい） */
-export async function recognizePage(page: PageImage, onStatus?: (msg: string) => void, signal?: AbortSignal): Promise<string> {
+export interface OmrReport {
+  engines?: string[];
+  base?: string;
+  replaced?: number;
+  uncertain?: [number, number][]; // [パート, 小節]（このページの中での番号）
+  validRatio?: number;
+  errors?: string[];
+}
+
+/**
+ * 1 ページを認識。サーバー側はジョブ方式（長時間の処理でもタイムアウトしにくい）。
+ * mode=accurate では複数の方法で読み取って小節ごとに比べる（時間は 2〜3 倍）。
+ */
+export async function recognizePage(
+  page: PageImage,
+  onStatus?: (msg: string) => void,
+  signal?: AbortSignal,
+  mode: 'accurate' | 'fast' = 'accurate',
+): Promise<{ xml: string; report: OmrReport }> {
   const url = activeUrl || getOmrUrl();
   if (!url) throw new Error('OMRサーバーが見つかりません');
   const fd = new FormData();
   fd.append('file', page.blob, 'page.png');
+  fd.append('mode', mode);
   const r = await fetch(url + '/jobs', { method: 'POST', body: fd, signal });
   if (!r.ok) throw new Error(`OMRサーバーエラー (${r.status}): ${await r.text().catch(() => '')}`);
   const { id } = await r.json();
@@ -120,9 +139,9 @@ export async function recognizePage(page: PageImage, onStatus?: (msg: string) =>
     const s = await fetch(`${url}/jobs/${id}`, { signal });
     if (!s.ok) throw new Error(`OMRサーバーエラー (${s.status})`);
     const j = await s.json();
-    if (j.status === 'done') return j.musicxml as string;
+    if (j.status === 'done') return { xml: j.musicxml as string, report: (j.report || {}) as OmrReport };
     if (j.status === 'error') throw new Error('認識に失敗しました: ' + (j.error || ''));
     const sec = Math.round((Date.now() - started) / 1000);
-    onStatus?.(j.status === 'queued' ? `順番待ち（${j.position ?? '?'}番目）… ${sec}秒` : `認識中… ${sec}秒`);
+    onStatus?.(j.status === 'queued' ? `順番待ち（${j.position ?? '?'}番目）… ${sec}秒` : `${j.stage || '認識中'}… ${sec}秒`);
   }
 }

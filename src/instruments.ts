@@ -146,3 +146,49 @@ export const GM_NAMES = [
   'tinkle_bell', 'agogo', 'steel_drums', 'woodblock', 'taiko_drum', 'melodic_tom', 'synth_drum', 'reverse_cymbal',
   'guitar_fret_noise', 'breath_noise', 'seashore', 'bird_tweet', 'telephone_ring', 'helicopter', 'applause', 'gunshot',
 ];
+
+/**
+ * 楽器ごとの記譜上の音域（MIDI 番号、少し余裕を持たせた値）。
+ * 読み取り（OMR）でオクターブや加線を読み間違えた音を見つけるのに使う。
+ */
+export const WRITTEN_RANGE: Record<string, [number, number]> = {
+  piccolo: [60, 98],
+  flute: [58, 98],
+  oboe: [57, 93],
+  englishhorn: [58, 91],
+  bassoon: [33, 77],
+  ebclarinet: [51, 96],
+  clarinet: [51, 96],
+  altoclarinet: [51, 91],
+  bassclarinet: [47, 91],
+  contrabassclarinet: [47, 86],
+  sopranosax: [57, 93],
+  altosax: [57, 93],
+  tenorsax: [57, 93],
+  baritonesax: [55, 93],
+  trumpet: [53, 88],
+  trumpetc: [53, 88],
+  cornet: [53, 88],
+  flugelhorn: [53, 86],
+  horn: [40, 86],
+  hornEb: [40, 86],
+  trombone: [38, 79],
+  basstrombone: [28, 74],
+  euphonium: [33, 79],
+  euphoniumTC: [50, 91],
+  tuba: [24, 67],
+  contrabass: [38, 79],
+  timpani: [36, 60],
+  glockenspiel: [53, 86],
+  xylophone: [53, 96],
+  marimba: [33, 96],
+  vibraphone: [53, 89],
+  chimes: [58, 79],
+};
+
+/** パートの移調設定・名前から楽器プリセットを探す */
+export function presetForPart(p: { name: string; program: number; chromatic: number; octaveChange: number }): InstrumentPreset | undefined {
+  const g = guessPreset(p.name);
+  if (g && g.chromatic === p.chromatic) return g;
+  return PRESETS.find((x) => x.program === p.program && x.chromatic === p.chromatic && x.octaveChange === p.octaveChange) || g;
+}

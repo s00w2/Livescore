@@ -45,6 +45,10 @@ CLOUDFLARED_URL = (
     if IS_WIN
     else "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
 )
+# もう1つの認識エンジン Audiveris（読み間違いを減らすため、homr と結果を比べる）
+AUDIVERIS_DIR = TOOLS / "audiveris"
+AUDIVERIS_RELEASES = "https://api.github.com/repos/Audiveris/audiveris/releases/latest"
+AUDIVERIS_FALLBACK = "5.10.0"
 
 
 # ---------------------------------------------------------------- 設定
@@ -126,6 +130,9 @@ class Controller:
             if not skip_init:
                 self.init_models()
             self.start_server()
+            # Audiveris はサーバーを動かしたまま裏で準備する（準備できたら自動で使われる）
+            if not getattr(self, "no_audiveris", False):
+                threading.Thread(target=self.setup_audiveris, daemon=True).start()
             self.ready = True
             self.on_state("status", "✅ 準備完了（このウィンドウを開いている間だけ動きます）")
             self.on_state("ready", True)
@@ -165,6 +172,67 @@ class Controller:
                 return
             time.sleep(0.2)
         raise RuntimeError("OMR サーバーが起動しませんでした")
+
+    # ---- Audiveris（任意・自動） ----
+    def setup_audiveris(self) -> None:
+        try:
+            if os.environ.get("AUDIVERIS_CMD"):
+                return
+            exe = next(AUDIVERIS_DIR.rglob("Audiveris.exe"), None) if AUDIVERIS_DIR.exists() else None
+            if exe is None:
+                sys.path.insert(0, str(ROOT / "omr-server"))
+                import app as omr_app  # noqa: PLC0415
+
+                found = omr_app.find_audiveris()  # PC にインストール済みならそれを使う
+                if found:
+                    self.log(f"Audiveris を使います: {found}")
+                    self.on_state("audiveris", True)
+                    return
+            if exe is None and IS_WIN:
+                failed = self.cfg.get("audiveris_failed", 0)
+                if time.time() - failed < 7 * 86400:
+                    return  # 失敗したら 1 週間は試さない
+                exe = self.install_audiveris()
+            if exe:
+                os.environ["AUDIVERIS_CMD"] = str(exe)
+                self.log("Audiveris も使って、2つの方法で読み取って比べます（読み間違いが減ります）")
+                self.on_state("audiveris", True)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"Audiveris は使えませんでした（homr だけで読み取ります）: {e}")
+            self.cfg["audiveris_failed"] = time.time()
+            save_config(self.cfg)
+
+    def install_audiveris(self) -> Path | None:
+        self.log("読み取り精度を上げるため、Audiveris（約70MB・初回のみ）を準備しています…")
+        url = None
+        try:
+            with urllib.request.urlopen(urllib.request.Request(AUDIVERIS_RELEASES, headers={"User-Agent": "FumenLive-OMR"}), timeout=20) as r:
+                assets = json.load(r).get("assets", [])
+            names = [(a["name"], a["browser_download_url"]) for a in assets]
+            for want in ("windowsConsole-x86_64.msi", "windows-x86_64.msi"):
+                url = next((u for n, u in names if n.endswith(want)), None)
+                if url:
+                    break
+        except Exception:  # noqa: BLE001
+            url = None
+        if not url:
+            v = AUDIVERIS_FALLBACK
+            url = f"https://github.com/Audiveris/audiveris/releases/download/{v}/Audiveris-{v}-windowsConsole-x86_64.msi"
+        TOOLS.mkdir(parents=True, exist_ok=True)
+        msi = TOOLS / "audiveris.msi"
+        urllib.request.urlretrieve(url, msi)
+        # インストールせずにフォルダへ展開する（管理者権限・PC の設定変更なし）
+        AUDIVERIS_DIR.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            ["msiexec", "/a", str(msi), "/qn", f"TARGETDIR={AUDIVERIS_DIR}"],
+            capture_output=True, text=True, creationflags=NO_WINDOW, timeout=900,
+        )
+        msi.unlink(missing_ok=True)
+        exe = next(AUDIVERIS_DIR.rglob("Audiveris.exe"), None)
+        if exe is None:
+            raise RuntimeError(f"展開に失敗しました (code {proc.returncode})")
+        self.log("Audiveris の準備ができました")
+        return exe
 
     # ---- FumenLive を開く ----
     def app_link(self, server_url: str | None = None) -> str | None:
@@ -398,6 +466,7 @@ def run_nogui(args) -> None:
             print(f"[{key}] {value}", flush=True)
 
     ctl = Controller(log, on_state)
+    ctl.no_audiveris = args.no_audiveris
     if args.app_url:
         ctl.set_app_url(args.app_url)
     ctl.start(skip_init=args.skip_init)
@@ -419,6 +488,7 @@ def main() -> None:
     ap.add_argument("--skip-init", action="store_true", help="モデルの確認を省略（動作確認用）")
     ap.add_argument("--tunnel", action="store_true", help="（画面なし）iPad 用の接続も作る")
     ap.add_argument("--app-url", help="FumenLive の URL を設定")
+    ap.add_argument("--no-audiveris", action="store_true", help="Audiveris を使わない（homr だけで読み取る）")
     args = ap.parse_args()
     if args.nogui:
         run_nogui(args)

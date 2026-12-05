@@ -20,7 +20,7 @@ Newzik の LiveScore を参考にした個人開発のオープンソース実�
 | 調と和音の分析（オプション） | 音符をタップすると、その部分が何 Dur（何調）か、鳴っている和音（例 F7・V7）、各パートの音が根音・第3音・第7音などのどれか、純正律で響かせるには何セント上げ下げするか（長3度 −14¢、短3度 +16¢、5度 +2¢、属七の7度 −31¢ など）を表示。再生中は自動で更新。曲の調の流れも表示 |
 | スマホ・タブレット | 下に再生バー、2本指で拡大縮小、スワイプでページめくり、楽譜だけの全画面表示、画面を暗くしない設定 |
 | ページめくり | 画面の左右端をタップ、スワイプ、← → キー、PageUp/PageDown（Bluetooth 譜めくりペダル対応） |
-| OMR（楽譜認識） | PDF・写真を読み取って MusicXML に変換（[homr](https://github.com/liebharc/homr) を使用）。複数ページを自動で連結し、原本と並べて見比べながら修正できる |
+| OMR（楽譜認識） | PDF・写真を読み取って MusicXML に変換（homr と Audiveris で読み取って小節ごとに多数決）。複数ページを自動で連結し、拍の数や調号の誤りを自動チェック・修正。原本と並べて見比べながら修正できる |
 | 編集 | 音の高さ・音名・臨時記号・音価・付点・3連符・休符・和音・タイ・アーティキュレーション・強弱・音部記号・調号・拍子・練習番号・テンポ・小節の追加／削除。元に戻す／やり直し。キーボード操作対応 |
 | 保存 | ブラウザ内（IndexedDB）に自動保存。ライブラリで管理。MusicXML / MIDI / MEI 書き出し、印刷・PDF保存 |
 | その他 | ダーク／セピア表示、PWA（ホーム画面に追加・オフライン表示）、iPad 対応 |
@@ -66,7 +66,18 @@ iPad のカメラで読み取ると FumenLive が開き、PC の OMR が自動�
 
 ## 読み取り精度について（正直なところ）
 
-OMR の精度は認識エンジン（homr）で決まります。どの製品でも完璧な OMR はありません。
+どの製品でも完璧な OMR はありません。FumenLive では読み間違いをできるだけ減らすために、次の3段構えにしています。
+
+1. **複数の方法で読み取って小節ごとに多数決**（設定「PDF・画像の読み取り方」＝精度優先。既定）
+   - homr（元の画像）・homr（影・傾き・ムラを補正した画像）・[Audiveris](https://github.com/Audiveris/audiveris)（別の認識エンジン）の3つで読み取り
+   - 拍の数が拍子と合っている結果を優先し、小節ごとに多数決で選びます。食い違った小節は「要確認」として記録
+   - Audiveris は FumenLive OMR の初回起動時に自動でダウンロードされます（約 200MB。失敗しても homr だけで動きます）
+   - 時間は速さ優先の 2〜3 倍かかります
+2. **楽譜の決まりごとで自動チェック・自動修正**
+   - 拍が足りない小節 → 休符で補う ／ 1パートだけ違う調号・拍子 → 他のパートに合わせる（自動）
+   - 拍が多すぎる小節・楽器の音域外の音・不自然な跳躍・1小節だけの音部記号 → 「要確認」に
+3. **チェック画面（⚠ / 「チェック」タブ）で確認**
+   - 問題の小節が色付きで表示され、「次の問題」で順番に原本と並べて確認・修正できます
 
 - 精度が出やすい: **きれいに印刷されたパート譜**、300dpi 以上のスキャン、まっすぐ撮った写真
 - 精度が落ちやすい: フルスコア（段数が多い・空の段が省略されている）、手書き、かすれ・傾き、打楽器譜、装飾の多い譜面
@@ -102,8 +113,11 @@ src/
   notenames.ts    音名（ドレミなど）の表示と実音の調の表示
   harmony.ts      調の推定・和音の判定・純正律の補正（セント）
   omr.ts          PDF→画像変換と OMR サーバーとの通信
+  check.ts        読み取りチェック（拍・調号・拍子・音域）と自動修正
   library.ts      IndexedDB への保存
 omr-server/       homr を HTTP から使う OMR サーバー
+  consensus.py    複数の認識結果を小節ごとに比べて多数決
+  preprocess.py   画像の補正（影・傾き・ノイズ）
 windows/          Windows 用 FumenLive OMR（ダブルクリックで起動）
 scripts/          サンプル曲の生成スクリプト
 public/           サンプル曲・アイコン・Service Worker
@@ -114,6 +128,7 @@ public/           サンプル曲・アイコン・Service Worker
 - このリポジトリ: MIT（`omr-server/` は homr に合わせて AGPL-3.0）
 - 使用ライブラリ: [Verovio](https://www.verovio.org/)（LGPL-3.0）, [pdf.js](https://mozilla.github.io/pdf.js/)（Apache-2.0）,
   [smplr](https://github.com/danigb/smplr)（MIT）, [@tonejs/midi](https://github.com/Tonejs/Midi)（MIT）, [fflate](https://github.com/101arrowz/fflate)（MIT）,
-  [homr](https://github.com/liebharc/homr)（AGPL-3.0, OMR サーバーのみ）
+  [homr](https://github.com/liebharc/homr)（AGPL-3.0, OMR サーバーのみ）、
+  [Audiveris](https://github.com/Audiveris/audiveris)（AGPL-3.0, Windows 版 OMR が自動で取得）
 - 再生用の音源は MIDI.js Soundfonts（MusyngKite）を実行時に読み込みます
 - サンプル曲「Morning Fanfare」はこのプロジェクトのオリジナルです

@@ -32,6 +32,7 @@
         <button id="btn-zoom-in" class="wide-only" title="拡大">＋</button>
         <button id="btn-view" title="表示（ドレミ・実音の調・拡大・全画面）" aria-label="表示の設定">Aa</button>
         <button id="btn-compare" title="原本（PDF/画像）と見比べ" hidden>⇆</button>
+        <button id="btn-check" class="check-btn" title="読み取りチェック（確認が必要な所）" hidden>⚠<span id="btn-check-count"></span></button>
         <button id="btn-panel" title="パート・ミキサー" aria-label="パート">🎚</button>
         <button id="btn-edit" title="編集モード（OMRの誤りを修正）" aria-label="編集">✎</button>
         <button id="btn-menu" title="メニュー" aria-label="メニュー">⋯</button>
@@ -101,6 +102,7 @@
         <div class="tabs">
           <button data-tab="parts" class="active">パート</button>
           <button data-tab="edit">編集</button>
+          <button data-tab="check">チェック<span id="check-count" class="badge"></span></button>
           <button data-close="panel">✕</button>
         </div>
         <div id="tab-parts" class="tab">
@@ -110,6 +112,17 @@
           </div>
           <p class="note">パート名をタップするとそのパート譜を表示。M=ミュート、S=ソロ。<br />パート譜表示中も、他のパートの音は鳴らせます。</p>
           <ul id="parts-list"></ul>
+        </div>
+        <div id="tab-check" class="tab" hidden>
+          <p class="note">読み取りの間違いを、拍の数・調号・拍子・楽器の音域・読み取り結果の食い違いから探します。タップでその場所へ移動（原本も並べて表示）。</p>
+          <div class="row">
+            <button id="check-prev">◀ 前</button>
+            <button id="check-next">次の問題 ▶</button>
+            <button id="check-autofix" title="拍の足りない小節を休符で補う・1パートだけ違う調号や拍子を直す">自動で直す</button>
+          </div>
+          <label class="check"><input type="checkbox" id="check-minor" /> 細かい指摘（大きな跳躍・音部記号・自動で直した所）も表示</label>
+          <p id="check-summary" class="check-summary"></p>
+          <ul id="check-list"></ul>
         </div>
         <div id="tab-edit" class="tab" hidden>
           <div id="edit-info" class="edit-info">音符をクリックして選択</div>
@@ -350,6 +363,12 @@
         </label>
         <div class="row"><button type="button" id="set-omr-test">接続テスト</button><span id="set-omr-result"></span></div>
         <p class="note">ふだんは空欄のままで大丈夫です。同じPCで Windows 用の「FumenLive OMR」を起動していれば自動で使われます。iPad からは FumenLive OMR の QR コードを読み取ると自動で設定されます。</p>
+        <label class="field">PDF・画像の読み取り方
+          <select id="set-omr-mode">
+            <option value="accurate">精度優先（複数の方法で読み取って小節ごとに比べる・時間は2〜3倍）</option>
+            <option value="fast">速さ優先（1回だけ読み取る）</option>
+          </select>
+        </label>
         <label class="check"><input type="checkbox" id="set-samples" /> 楽器のサンプル音源で再生（オフにすると簡易音源・オフラインでも可）</label>
         <label class="check"><input type="checkbox" id="set-multirest" /> パート譜で連続する休みを複数小節休符にまとめる</label>
         <label class="check"><input type="checkbox" id="set-wakelock" /> 楽譜を開いている間は画面を暗くしない（タブレットを譜面台に置くとき）</label>
@@ -381,6 +400,7 @@
           <li><b>調と和音の分析</b>：「Aa」→「調と和音の分析」をオンにして音符をタップすると、その部分が何 Dur（何調）か、鳴っている和音、各パートの音が和音の何の音か（根音・第3音など）と、純正律で響かせるには何セント上げ下げするかを表示します。再生中は自動で更新されます。</li>
           <li><b>実音の調</b>：移調楽器の楽譜では、調号のそばに「実音 B♭」のように、合奏全体の調を表示します。</li>
           <li><b>スマホ・タブレット</b>：2本指で拡大・縮小、左右にスワイプでページめくり。「⛶」で楽譜だけの全画面表示。</li>
+          <li><b>読み取りチェック</b>：PDF・画像から読み取ると、拍の数が合わない小節・1パートだけ違う調号や拍子・楽器の音域外の音・読み取り結果が食い違った小節を自動で探して「チェック」タブ（⚠）に一覧表示します。確実に直せるものは自動で直します。タップで原本と並べて確認できます。</li>
           <li><b>編集</b>：✎ を押して音符を選び、パネルやキーボードで修正。OMRの誤りはここで直します。⇆ で原本と見比べられます。</li>
           <li><b>保存</b>：楽譜はこの端末のブラウザに自動保存されます（☰ ライブラリ）。</li>
         </ul>

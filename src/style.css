@@ -472,7 +472,9 @@ body.focus #toolbar, body.focus #transport { display: none; }
   #toolbar .group { flex-wrap: nowrap; min-width: 0; }
   #toolbar .group:first-child { flex: 0 0 auto; }
   .title { display: none; }
-  #toolbar select { max-width: 29vw; font-size: 14px; padding: 4px 4px; }
+  #toolbar select { max-width: 29vw; min-width: 0; flex: 0 1 auto; font-size: 14px; padding: 4px 4px; }
+  #toolbar:has(#btn-check:not([hidden])) select { max-width: 24vw; }
+  #toolbar .check-btn { min-width: 34px !important; padding: 4px 2px !important; }
   #btn-edit { display: none; }
   .tempo-chip { padding: 4px 8px !important; }
   .tempo-chip #tempo-label { font-size: 15px; }
@@ -557,3 +559,24 @@ body.focus #toolbar, body.focus #transport { display: none; }
   .hcard { left: 0; right: 0; bottom: calc(52px + env(safe-area-inset-bottom)); width: 100%; border-radius: 16px 16px 0 0; max-height: 48vh; }
   .h-table { font-size: 12px; }
 }
+
+/* ---------- 読み取りチェック ---------- */
+.check-btn { color: #fbbf24 !important; font-weight: 700; }
+.check-btn span { font-size: 12px; margin-left: 2px; }
+.tabs button { white-space: nowrap; }
+.badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: #f59e0b; color: #111; font-size: 11px; line-height: 18px; }
+.badge:empty { display: none; }
+.check-summary { font-size: 13px; font-weight: 600; margin: 6px 0; }
+#check-list { list-style: none; margin: 0; padding: 0; }
+#check-list li { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); padding: 2px 0; border-left: 4px solid transparent; }
+#check-list li.sev3 { border-left-color: #dc2626; }
+#check-list li.sev2 { border-left-color: #f59e0b; }
+#check-list li.sev1 { border-left-color: #9ca3af; }
+#check-list li.cur { background: rgba(37, 99, 235, 0.1); }
+#check-list .go { flex: 1; display: flex; gap: 8px; align-items: flex-start; text-align: left; padding: 6px 4px; }
+#check-list .ic { width: 22px; text-align: center; flex: none; }
+#check-list .tx { display: flex; flex-direction: column; font-size: 13px; }
+#check-list .tx small { color: var(--muted); font-size: 12px; }
+#check-list .acts { display: flex; gap: 2px; flex: none; }
+#check-list .acts button { border: 1px solid var(--border); font-size: 12px; padding: 2px 8px; min-width: 40px; }
+#score g.issue-hl, #score g.issue-hl * { fill: #c026d3 !important; }

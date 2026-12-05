@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir --user -r requirements.txt
 # モデル（数百MB）をイメージ作成時にダウンロードしておく
 RUN homr --init
 
-COPY --chown=user app.py .
+COPY --chown=user app.py consensus.py preprocess.py ./ 
 
 EXPOSE 7860
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7860"]

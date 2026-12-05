@@ -10,11 +10,12 @@ import {
   doremiName, type ScoreHarmonyData, type ChordNote,
 } from './harmony';
 import { germanName } from './notenames';
+import { checkScore, fixIssue, autoFix, type Issue } from './check';
 import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
 import { listScores, getScore, saveScore, deleteScore, newScoreId, requestPersist, type ScoreRecord, type SourceFile } from './library';
-import { pdfToImages, imageFileToPage, recognizePage, checkServer, findServer, getOmrUrl, setOmrUrl, type PageImage } from './omr';
+import { pdfToImages, imageFileToPage, recognizePage, checkServer, findServer, getOmrUrl, setOmrUrl, type PageImage, type OmrReport } from './omr';
 import type { VerovioToolkit } from 'verovio/esm';
 
 // ---------- 小道具 ----------
@@ -70,6 +71,8 @@ interface Settings {
   clickBeats: number;
   wakeLock: boolean;
   harmony: boolean;
+  omrMode: 'accurate' | 'fast';
+  checkMinor: boolean;
 }
 const settings: Settings = {
   samples: true,
@@ -92,6 +95,8 @@ const settings: Settings = {
   clickBeats: 0,
   wakeLock: true,
   harmony: false,
+  omrMode: 'accurate',
+  checkMinor: false,
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
@@ -117,6 +122,9 @@ let keyTable: KeyHintTable | undefined;
 let harmData: ScoreHarmonyData | undefined; // 調と和音の分析用（楽譜が変わったら作り直す）
 let harmIds: string[] = [];
 let harmKey = '';
+let issues: Issue[] = [];
+let issueIds: string[] = [];
+let issueCursor = -1;
 let omrPages: number[] | undefined; // 原本の各ページが何小節目から始まるか
 
 // ---------- 起動 ----------
@@ -228,6 +236,7 @@ function screenXml(): string {
 /** 描画されたページに「実音 B♭」などを書き足す */
 function decoratePage(div: HTMLElement) {
   for (const id of harmIds) div.querySelector(`[id="${CSS.escape(id)}"]`)?.classList.add('harm');
+  for (const id of issueIds) div.querySelector(`[id="${CSS.escape(id)}"]`)?.classList.add('issue-hl');
   if (!keyTable) return;
   const table = keyTable;
   const tk = view.tk;
@@ -275,6 +284,7 @@ function refresh(keepPage = true) {
   updatePageIndicator();
   renderParts();
   updateCompare();
+  updateChecks();
 }
 
 /** 再生データ（全パート）を作り直す */
@@ -1039,6 +1049,13 @@ async function runOmr(files: File[]) {
       say(srv.message);
       return;
     }
+    const mode = settings.omrMode;
+    const engines = srv.engines || ['homr'];
+    const how =
+      mode === 'fast'
+        ? '速さ優先（homr で1回読み取り）'
+        : `精度優先（${['homr', 'homr（画像を補正）', ...(engines.includes('audiveris') ? ['Audiveris'] : [])].join('・')} で読み取って小節ごとに比べます）`;
+    const reports: OmrReport[] = [];
     const docs: Document[] = [];
     const pageStarts: number[] = [];
     let measures = 0;
@@ -1049,7 +1066,9 @@ async function runOmr(files: File[]) {
       pageStarts.push(measures);
       say(`${i + 1} / ${pages.length} ページ目を認識しています。1ページあたり数十秒〜数分かかります。`);
       try {
-        const xml = await recognizePage(pages[i], (m) => (st.textContent = `${i + 1}: ${m}`), signal);
+        say(`${i + 1} / ${pages.length} ページ目を認識しています。\n${how}`);
+        const { xml, report } = await recognizePage(pages[i], (m) => (st.textContent = `${i + 1}: ${m}`), signal, mode);
+        reports[docs.length] = report;
         const doc = parseXml(xml);
         const firstPart = kids(doc.documentElement, 'part')[0];
         measures += firstPart ? kids(firstPart, 'measure').length : 0;
@@ -1071,14 +1090,36 @@ async function runOmr(files: File[]) {
     const merged = normalize(mergeScores(docs), { fixAccidentals: true });
     const baseName = files[0].name.replace(/\.[^.]+$/, '');
     setTitle(merged, baseName);
+    // サーバーで読み取り結果が食い違った小節を id で覚えておく
+    const okStarts = pageStarts.filter((_, i) => !failed.includes(i + 1));
+    const partEls = kids(merged.documentElement, 'part');
+    const omrIds: string[] = [];
+    let replaced = 0;
+    reports.forEach((rep, di) => {
+      replaced += rep?.replaced || 0;
+      for (const [p, m] of rep?.uncertain || []) {
+        const id = partEls[p] && kids(partEls[p], 'measure')[(okStarts[di] ?? 0) + m]?.getAttribute('id');
+        if (id) omrIds.push(id);
+      }
+    });
+    // 楽譜の決まりごとから確実に直せるものを自動で直す
+    say('読み取り結果をチェックしています…');
+    const fixed = autoFix(merged);
     const sources: SourceFile[] = pages.map((p) => ({ name: p.label, type: 'image/png', blob: p.blob }));
-    const r = await createRecord(baseName, 'musicxml', serialize(merged), { sources });
+    const r = await createRecord(baseName, 'musicxml', serialize(merged), { sources, review: { omr: omrIds, fixed, done: [] } });
     r.omrPages = pageStarts;
     omrPages = r.omrPages;
     await saveScore(r);
     renderCompareImages();
-    say(`完了しました（${docs.length}ページ${failed.length ? `、失敗: ${failed.join(', ')}ページ` : ''}）。\n次に各パートの楽器を設定してください。誤認識は ✎ 編集モードで修正できます。`);
+    say(`完了しました（${docs.length}ページ${failed.length ? `、失敗: ${failed.join(', ')}ページ` : ''}）。`);
     dlg.close();
+    updateChecks();
+    const serious = visibleIssues().length;
+    status(
+      `読み取り完了：${replaced ? `比べて直した小節 ${replaced}・` : ''}自動で直した所 ${fixed.length}・確認が必要な所 ${serious}`,
+      { sticky: false },
+    );
+    if (serious) showTab('check');
     openInstrumentDialog();
   } catch (e) {
     if ((e as Error).name === 'AbortError') say('中止しました');
@@ -1194,6 +1235,7 @@ function openSettings() {
   $<HTMLInputElement>('#set-samples').checked = settings.samples;
   $<HTMLInputElement>('#set-multirest').checked = settings.multirest;
   $<HTMLInputElement>('#set-wakelock').checked = settings.wakeLock;
+  $<HTMLSelectElement>('#set-omr-mode').value = settings.omrMode;
   $<HTMLInputElement>('#set-follow').checked = settings.follow;
   $<HTMLSelectElement>('#set-spread').value = settings.spread;
   $('#set-omr-result').textContent = '';
@@ -1204,6 +1246,7 @@ function openSettings() {
     settings.samples = $<HTMLInputElement>('#set-samples').checked;
     settings.multirest = $<HTMLInputElement>('#set-multirest').checked;
     settings.wakeLock = $<HTMLInputElement>('#set-wakelock').checked;
+    settings.omrMode = $<HTMLSelectElement>('#set-omr-mode').value as Settings['omrMode'];
     settings.follow = $<HTMLInputElement>('#set-follow').checked;
     settings.spread = $<HTMLSelectElement>('#set-spread').value as Settings['spread'];
     saveSettings();
@@ -1477,8 +1520,36 @@ function bindUi() {
 
   for (const b of $$('.tabs [data-tab]')) b.addEventListener('click', () => {
     showTab(b.dataset.tab!);
-    toggleEdit(b.dataset.tab === 'edit');
+    if (b.dataset.tab === 'edit') toggleEdit(true);
+    else if (editing) toggleEdit(false);
   });
+  // 読み取りチェック
+  $('#btn-check').onclick = () => {
+    if (!$('#panel').hidden && !$('#tab-check').hidden) {
+      $('#panel').hidden = true;
+      setTimeout(() => view.relayout(), 0);
+      return;
+    }
+    if (editing) toggleEdit(false);
+    showTab('check');
+    setTimeout(() => view.relayout(), 0);
+  };
+  $('#check-next').onclick = () => gotoIssue(1);
+  $('#check-prev').onclick = () => gotoIssue(-1);
+  $('#check-autofix').onclick = () => {
+    if (!fullDoc) return;
+    pushUndo();
+    const fixed = autoFix(fullDoc);
+    if (rec) rec.review = { ...rec.review, fixed: [...(rec.review?.fixed || []), ...fixed] };
+    afterDocChange();
+    status(fixed.length ? `${fixed.length}か所を直しました` : '自動で直せる所はありませんでした');
+  };
+  $<HTMLInputElement>('#check-minor').checked = settings.checkMinor;
+  $<HTMLInputElement>('#check-minor').onchange = (e) => {
+    settings.checkMinor = (e.target as HTMLInputElement).checked;
+    saveSettings();
+    updateChecks();
+  };
   $('#parts-all').onclick = () => {
     shownParts = [];
     refresh(false);
@@ -1857,6 +1928,128 @@ function showTab(name: string) {
   for (const b of $$('.tabs [data-tab]')) b.classList.toggle('active', b.dataset.tab === name);
   $('#tab-parts').hidden = name !== 'parts';
   $('#tab-edit').hidden = name !== 'edit';
+  $('#tab-check').hidden = name !== 'check';
+  if (name === 'check') renderChecks();
+}
+
+// ---------- 読み取りチェック ----------
+
+function visibleIssues(): Issue[] {
+  return issues.filter((i) => settings.checkMinor || i.severity >= 2);
+}
+
+function updateChecks() {
+  if (!fullDoc || !rec) {
+    issues = [];
+  } else {
+    try {
+      issues = checkScore(fullDoc, {
+        omrMeasures: new Set(rec.review?.omr || []),
+        fixed: rec.review?.fixed,
+        done: new Set(rec.review?.done || []),
+      });
+    } catch (e) {
+      console.warn(e);
+      issues = [];
+    }
+  }
+  const n = visibleIssues().length;
+  $('#btn-check').hidden = n === 0;
+  $('#btn-check-count').textContent = n > 99 ? '99+' : String(n);
+  $('#check-count').textContent = n ? String(n) : '';
+  if (!$('#tab-check').hidden) renderChecks();
+}
+
+const KIND_ICON: Record<string, string> = { short: '⏱', long: '⏱', empty: '∅', key: '♯♭', time: '𝄴', range: '↕', leap: '↕', clef: '𝄞', omr: '👁', fixed: '✔' };
+
+function renderChecks() {
+  const list = $('#check-list');
+  const vis = visibleIssues();
+  const all = issues.length;
+  const fixedN = issues.filter((i) => i.kind === 'fixed').length;
+  $('#check-summary').textContent = !rec
+    ? ''
+    : vis.length
+      ? `確認が必要な所：${vis.length}${all > vis.length ? `（細かい指摘をあと ${all - vis.length}）` : ''}${fixedN && !settings.checkMinor ? `・自動で直した所 ${fixedN}` : ''}`
+      : '問題は見つかりませんでした 🎉（拍の数・調号・拍子・音域をチェック済み）';
+  list.innerHTML = '';
+  vis.slice(0, 400).forEach((iss, idx) => {
+    const li = document.createElement('li');
+    li.className = `sev${iss.severity}${idx === issueCursor ? ' cur' : ''}`;
+    li.innerHTML = `<button class="go"><span class="ic">${KIND_ICON[iss.kind] || '!'}</span><span class="tx"><b>${esc(iss.measureNumber)}小節</b> ${esc(iss.partName)}<small>${esc(iss.message)}</small></span></button>
+      <span class="acts">${iss.fix ? '<button class="fix" title="直す">直す</button>' : '<button class="ed" title="編集モードで直す">✎</button>'}<button class="ok" title="確認済みにする">OK</button></span>`;
+    li.querySelector('.go')!.addEventListener('click', () => {
+      issueCursor = idx;
+      showIssue(iss);
+      renderChecks();
+    });
+    li.querySelector('.fix')?.addEventListener('click', () => {
+      if (!fullDoc) return;
+      pushUndo();
+      if (fixIssue(fullDoc, iss)) {
+        afterDocChange();
+        status('直しました（元に戻すは ↶）');
+      } else {
+        undoStack.pop();
+        status('自動では直せませんでした。✎ で直してください', { error: true });
+      }
+    });
+    li.querySelector('.ed')?.addEventListener('click', () => {
+      showIssue(iss);
+      toggleEdit(true);
+      const target = iss.noteId || firstNoteInMeasure(iss);
+      if (target) selectNote(target);
+    });
+    li.querySelector('.ok')!.addEventListener('click', () => {
+      if (!rec) return;
+      rec.review = { ...rec.review, done: [...(rec.review?.done || []), iss.key] };
+      scheduleSave();
+      updateChecks();
+    });
+    list.appendChild(li);
+  });
+}
+
+function firstNoteInMeasure(iss: Issue): string | undefined {
+  const m = fullDoc?.querySelector(`measure[id="${CSS.escape(iss.measureId)}"]`);
+  return m?.querySelector('note[id]')?.getAttribute('id') || undefined;
+}
+
+/** 問題の場所を表示（必要ならパートの表示を切り替え、原本も並べる） */
+function showIssue(iss: Issue) {
+  if (!fullDoc) return;
+  const part = getParts(fullDoc)[iss.partIndex];
+  if (part && shownParts.length && !shownParts.includes(part.id)) {
+    shownParts = [];
+    refresh(true);
+  }
+  const m = fullDoc.querySelector(`measure[id="${CSS.escape(iss.measureId)}"]`);
+  const ids = m ? Array.from(m.querySelectorAll('note[id]')).map((n) => n.getAttribute('id')!) : [];
+  for (const id of issueIds) document.getElementById(id)?.classList.remove('issue-hl');
+  issueIds = iss.noteId ? [iss.noteId] : ids;
+  for (const id of issueIds) document.getElementById(id)?.classList.add('issue-hl');
+  const target = iss.noteId || ids[0];
+  if (target) {
+    view.select(target);
+    selectedId = target;
+    if (rec?.sources?.length && $('#compare').hidden && window.innerWidth >= 700) {
+      $('#compare').hidden = false;
+      $('#btn-compare').classList.add('active');
+      setTimeout(() => {
+        view.relayout();
+        syncCompareToSelection();
+      }, 0);
+    } else syncCompareToSelection();
+  }
+}
+
+function gotoIssue(dir: number) {
+  const vis = visibleIssues();
+  if (!vis.length) return status('確認が必要な所はありません');
+  issueCursor = (issueCursor + dir + vis.length) % vis.length;
+  showIssue(vis[issueCursor]);
+  renderChecks();
+  $('#check-list').querySelector('li.cur')?.scrollIntoView({ block: 'nearest' });
 }
 
 function toggleEdit(on: boolean) {

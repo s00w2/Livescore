@@ -16,6 +16,8 @@ export interface ScoreRecord {
   sources?: SourceFile[]; // 元の PDF / 画像（見比べ用）
   omrPages?: number[]; // 原本の各ページが何小節目（0始まり）から始まるか
   view?: { partIds?: string[]; transpose?: string; sounding?: boolean; tempo?: number };
+  /** 読み取りチェック：サーバーで結果が食い違った小節・自動で直した小節・確認済みにしたもの */
+  review?: { omr?: string[]; fixed?: { id: string; message: string }[]; done?: string[] };
 }
 
 const DB_NAME = 'fumenlive';
