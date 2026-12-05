@@ -493,13 +493,15 @@ body.focus #toolbar, body.focus #transport { display: none; }
     padding-bottom: max(14px, env(safe-area-inset-bottom));
   }
   .popup { left: 8px; right: 8px; top: auto; bottom: calc(64px + env(safe-area-inset-bottom)); min-width: 0; }
-  #status { bottom: calc(70px + env(safe-area-inset-bottom)); }
+  #status { bottom: auto; top: calc(56px + env(safe-area-inset-top)); }
   .empty h1 { font-size: 32px; }
   button.big { min-width: 0; width: 100%; }
   .empty-actions { flex-direction: column; width: 100%; max-width: 360px; }
 }
 @media (max-width: 420px) {
   .time { display: none; }
+  #transport { gap: 0; }
+  #btn-play.play { min-width: 50px; }
 }
 @media (max-width: 360px) {
   #btn-loop-a, #btn-loop-b { display: none; }
@@ -507,4 +509,51 @@ body.focus #toolbar, body.focus #transport { display: none; }
 .phone-only { display: none; }
 @media (max-width: 640px) {
   .popup button.phone-only { display: block; }
+}
+
+/* ---------- 調と和音の分析 ---------- */
+.harm-btn { font-size: 14px !important; font-weight: 700; border: 1px solid #4b5563 !important; }
+#score g.harm, #score g.harm * { fill: #ea580c !important; }
+.hcard {
+  position: fixed;
+  right: 8px;
+  bottom: calc(60px + env(safe-area-inset-bottom));
+  z-index: 35;
+  width: min(460px, calc(100vw - 16px));
+  max-height: min(70vh, 640px);
+  overflow: auto;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  padding: 8px 14px 12px;
+  overscroll-behavior: contain;
+}
+.h-key { background: var(--bg); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
+.h-key > div { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.h-key b { font-size: 24px; }
+.h-key small { color: var(--muted); }
+.h-mod { margin-top: 6px; font-size: 13px; color: #b45309; }
+.h-chord { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.h-chord b { font-size: 26px; }
+.h-chord .roman { font-family: 'Times New Roman', serif; font-size: 20px; font-weight: 700; color: var(--accent); }
+.h-chord small { color: var(--muted); }
+.h-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.h-table th { white-space: nowrap; text-align: left; color: var(--muted); font-weight: normal; font-size: 11px; border-bottom: 1px solid var(--border); padding: 2px 4px; }
+.h-table td { padding: 5px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.h-table td:first-child { white-space: normal; }
+.h-table td small { font-size: 10px; color: var(--muted); margin-left: 1px; }
+.cdown { color: #2563eb; font-weight: 700; }
+.cup { color: #dc2626; font-weight: 700; }
+.c0 { color: var(--muted); }
+.h-flow { margin-top: 8px; font-size: 13px; }
+.h-flow ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.h-flow li { display: flex; gap: 8px; align-items: baseline; padding: 3px 6px; border-radius: 6px; }
+.h-flow li span { min-width: 92px; color: var(--muted); }
+.h-flow li small { color: var(--muted); }
+.h-flow li.cur { background: rgba(37, 99, 235, 0.12); }
+@media (max-width: 640px) {
+  .hcard { left: 0; right: 0; bottom: calc(52px + env(safe-area-inset-bottom)); width: 100%; border-radius: 16px 16px 0 0; max-height: 48vh; }
+  .h-table { font-size: 12px; }
 }

@@ -219,6 +219,7 @@
       <button id="btn-metronome" class="metro" title="メトロノーム (M)" aria-label="メトロノーム"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l4.5 18h-15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 16 17.5 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M6.5 15h11" stroke="currentColor" stroke-width="1.4"/></svg></button>
       <span id="beat-dots" class="beat-dots" aria-hidden="true"></span>
       <span class="spacer"></span>
+      <button id="btn-harmony" class="harm-btn" title="今の位置の調と和音（純正律の補正）" hidden>和<span class="hide-phone">音</span></button>
       <button id="btn-loop-a" title="ループ開始位置（今の位置）">A</button>
       <button id="btn-loop-b" title="ループ終了位置（今の位置）">B</button>
       <button id="btn-focus" title="楽譜だけを表示（全画面）" aria-label="全画面">⛶</button>
@@ -229,6 +230,11 @@
       <button id="focus-exit" title="全画面を終わる" aria-label="全画面を終わる">✕</button>
     </div>
     <div id="beat-flash" aria-hidden="true"></div>
+
+    <aside id="harmony-card" class="hcard" hidden>
+      <div class="sheet-head"><strong id="h-title">調と和音</strong><button id="h-close" aria-label="閉じる">✕</button></div>
+      <div id="h-body"></div>
+    </aside>
 
     <div id="sheet-tempo" class="sheet" hidden>
       <div class="sheet-head"><strong>テンポ・メトロノーム</strong><button data-close-sheet aria-label="閉じる">✕</button></div>
@@ -300,6 +306,7 @@
       </div>
       <label class="check"><input type="checkbox" id="set-keyhint" /> 調号のそばに実音の調を表示（例：実音 B♭）</label>
       <label class="check"><input type="checkbox" id="set-mnum2" /> すべての小節に小節番号</label>
+      <label class="check"><input type="checkbox" id="set-harmony" /> <span><b>調と和音の分析</b>（音符をタップすると、何 Dur か・何の和音か・各パートが純正律で何セント直すかを表示）</span></label>
       <div class="seg" id="seg-theme">
         <button data-theme="light">ライト</button>
         <button data-theme="sepia">セピア</button>
@@ -371,6 +378,7 @@
           <li><b>再生</b>：音符をタップするとそこから再生。A・B でループ練習。</li>
           <li><b>テンポ・メトロノーム</b>：下の「♩=120」をタップ。テンポを変えると再生の音も同じテンポになります。メトロノームは再生に合わせて鳴り、1小節のカウントや、メトロノームだけ鳴らすこともできます。「タップ」でテンポを合わせられます。</li>
           <li><b>ドレミ表示</b>：「Aa」→「音符の下に音名を表示」。楽譜どおりの音名か、実音（ピアノの音）の音名かを選べます。ドイツ音名・移動ドにも対応。</li>
+          <li><b>調と和音の分析</b>：「Aa」→「調と和音の分析」をオンにして音符をタップすると、その部分が何 Dur（何調）か、鳴っている和音、各パートの音が和音の何の音か（根音・第3音など）と、純正律で響かせるには何セント上げ下げするかを表示します。再生中は自動で更新されます。</li>
           <li><b>実音の調</b>：移調楽器の楽譜では、調号のそばに「実音 B♭」のように、合奏全体の調を表示します。</li>
           <li><b>スマホ・タブレット</b>：2本指で拡大・縮小、左右にスワイプでページめくり。「⛶」で楽譜だけの全画面表示。</li>
           <li><b>編集</b>：✎ を押して音符を選び、パネルやキーボードで修正。OMRの誤りはここで直します。⇆ で原本と見比べられます。</li>

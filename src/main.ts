@@ -5,6 +5,11 @@ import {
   parseXml, serialize, normalize, readScoreFile, getParts, extractParts, applyMultiRests, mergeScores,
   setPartInstrument, renamePart, getTitle, setTitle, ensureMidiPrograms, setInitialTempo, firstTempo, kids, kid, txt, num, type PartInfo,
 } from './musicxml';
+import {
+  prepareScore, keySections, localKey, analyzeChord, chordNoteFromElement, germanKeyName, japaneseKeyName, keySigLabel, keyFromFifths,
+  doremiName, type ScoreHarmonyData, type ChordNote,
+} from './harmony';
+import { germanName } from './notenames';
 import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
@@ -64,6 +69,7 @@ interface Settings {
   beatFlash: boolean;
   clickBeats: number;
   wakeLock: boolean;
+  harmony: boolean;
 }
 const settings: Settings = {
   samples: true,
@@ -85,6 +91,7 @@ const settings: Settings = {
   beatFlash: true,
   clickBeats: 0,
   wakeLock: true,
+  harmony: false,
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
@@ -107,6 +114,9 @@ let midiDirty = true;
 let baseTempo = 120; // 楽譜の最初のテンポ（♩=）
 let tempoFactor = 1; // 再生テンポ ÷ 元のテンポ
 let keyTable: KeyHintTable | undefined;
+let harmData: ScoreHarmonyData | undefined; // 調と和音の分析用（楽譜が変わったら作り直す）
+let harmIds: string[] = [];
+let harmKey = '';
 let omrPages: number[] | undefined; // 原本の各ページが何小節目から始まるか
 
 // ---------- 起動 ----------
@@ -217,6 +227,7 @@ function screenXml(): string {
 
 /** 描画されたページに「実音 B♭」などを書き足す */
 function decoratePage(div: HTMLElement) {
+  for (const id of harmIds) div.querySelector(`[id="${CSS.escape(id)}"]`)?.classList.add('harm');
   if (!keyTable) return;
   const table = keyTable;
   const tk = view.tk;
@@ -334,6 +345,8 @@ async function openRecord(r: ScoreRecord) {
   rec = r;
   localStorage.setItem('lastScore', r.id);
   fullDoc = undefined;
+  harmData = undefined;
+  closeHarmony();
   if (r.format === 'musicxml') {
     try {
       fullDoc = normalize(parseXml(r.data), { fixAccidentals: false });
@@ -604,6 +617,7 @@ function pushUndo() {
 
 function afterDocChange() {
   midiDirty = true;
+  harmData = undefined;
   refresh(true);
   scheduleSave();
   updateEditInfo();
@@ -792,6 +806,7 @@ function updateCursor() {
     const els = view.tk.getElementsAtTime(ms) as { notes?: string[]; measure?: string; page?: number };
     view.setHighlighted(els.notes || [], settings.follow && !editing, els.measure);
     updatePageIndicator();
+    if (player.playing && !$('#harmony-card').hidden) showHarmony(ms, false);
   } catch {
     /* noop */
   }
@@ -929,20 +944,29 @@ function updateLoopButtons() {
   $('#btn-loop-b').classList.toggle('active', player.loop.b !== undefined);
 }
 
-function seekToElement(id: string) {
+function seekToElement(id: string): number {
   preparePlayback();
   let t = -1;
   try {
-    t = view.tk.getTimeForElement(id) as number;
+    // 全パートの再生データの方で時刻を調べる（パート譜の複数小節休符でもずれないように）
+    t = midiTk.getTimeForElement(id) as number;
   } catch {
     /* noop */
   }
-  if (t === undefined || t < 0 || isNaN(t)) return;
+  if (t === undefined || t < 0 || isNaN(t)) {
+    try {
+      t = view.tk.getTimeForElement(id) as number;
+    } catch {
+      /* noop */
+    }
+  }
+  if (t === undefined || t < 0 || isNaN(t)) return -1;
   player.seek(t / 1000);
   if (!player.playing) {
     lastCursorMs = -1;
     updateCursor();
   }
+  return t;
 }
 
 // ---------- 原本との比較 ----------
@@ -1395,6 +1419,18 @@ function bindUi() {
     saveSettings();
     refresh(true);
   };
+  $<HTMLInputElement>('#set-harmony').onchange = (e) => {
+    settings.harmony = (e.target as HTMLInputElement).checked;
+    saveSettings();
+    syncViewSheet();
+    if (settings.harmony) status('音符をタップすると、調と和音（純正律の補正）を表示します');
+    else closeHarmony();
+  };
+  $('#btn-harmony').onclick = () => {
+    if (!$('#harmony-card').hidden) return closeHarmony();
+    showHarmony(Math.max(0, player.position * 1000), true);
+  };
+  $('#h-close').onclick = () => closeHarmony();
   for (const b of $$('#seg-theme [data-theme]')) b.addEventListener('click', () => {
     settings.theme = b.dataset.theme as Settings['theme'];
     document.documentElement.dataset.theme = settings.theme;
@@ -1494,7 +1530,8 @@ function bindUi() {
     const target = noteEl || t.closest('g.measure');
     if (target) {
       const id = target.classList.contains('measure') ? target.querySelector('g.note, g.rest, g.mRest')?.id || target.id : target.id;
-      seekToElement(id);
+      const t = seekToElement(id);
+      if (settings.harmony && t >= 0) showHarmony(t, true);
     }
   });
   $('#turn-next').onclick = () => {
@@ -1622,6 +1659,109 @@ function bindUi() {
   document.addEventListener('pointerdown', () => void requestWakeLock(), { once: false, passive: true });
 }
 
+// ---------- 調と和音の分析 ----------
+
+function closeHarmony() {
+  $('#harmony-card').hidden = true;
+  setHarmHighlight([]);
+  harmKey = '';
+}
+
+function setHarmHighlight(ids: string[]) {
+  for (const id of harmIds) document.getElementById(id)?.classList.remove('harm');
+  harmIds = ids;
+  for (const id of ids) document.getElementById(id)?.classList.add('harm');
+}
+
+const fmtCents = (c: number) => {
+  const r = Math.round(c);
+  if (r === 0) return '<span class="c0">±0¢ そのまま</span>';
+  if (Math.abs(r) <= 3) return `<span class="c0">${r < 0 ? '−' + -r : '+' + r}¢ ほぼそのまま</span>`;
+  return r < 0 ? `<span class="cdown">${r.toString().replace('-', '−')}¢ 低く ↓</span>` : `<span class="cup">+${r}¢ 高く ↑</span>`;
+};
+
+const writtenLabel = (n: ChordNote) => `${doremiName(n.written)}<small>${n.written.octave}</small>`;
+
+/** ms の位置で鳴っている音から、調と和音・純正律の補正を表示 */
+function showHarmony(ms: number, force: boolean) {
+  const card = $('#harmony-card');
+  const body = $('#h-body');
+  if (!fullDoc || !rec) {
+    card.hidden = false;
+    body.innerHTML = '<p class="note">調と和音の分析は MusicXML の楽譜で使えます。</p>';
+    return;
+  }
+  preparePlayback();
+  harmData ??= prepareScore(fullDoc);
+  const data = harmData;
+  let ids: string[] = [];
+  let measureId: string | undefined;
+  try {
+    const els = midiTk.getElementsAtTime(Math.round(ms) + 1) as { notes?: string[]; measure?: string };
+    ids = els.notes || [];
+    measureId = els.measure;
+  } catch {
+    /* noop */
+  }
+  const key = ids.join(',');
+  if (!force && key === harmKey) return;
+  harmKey = key;
+  const notes: ChordNote[] = [];
+  let mi = -1;
+  for (const id of ids) {
+    const ref = ed.findNote(fullDoc, id);
+    if (!ref) continue;
+    if (mi < 0) mi = ref.measureIndex;
+    const cn = chordNoteFromElement(ref.note, ref.partIndex, data.parts[ref.partIndex]);
+    if (cn) notes.push(cn);
+  }
+  if (mi < 0 && measureId) {
+    const n = (midiTk.getElementAttr(measureId) as { n?: string }).n;
+    mi = n !== undefined ? data.numbers.indexOf(n) : -1;
+  }
+  if (mi < 0) mi = 0;
+  const sections = keySections(data);
+  const sec = sections.find((s) => mi >= s.start && mi <= s.end) || sections[0];
+  const secKey = sec?.key || keyFromFifths(data.sig[mi] ?? 0, false);
+  const loc = localKey(data, mi);
+  const chord = analyzeChord(notes, loc && germanKeyName(loc) !== germanKeyName(secKey) ? loc : secKey);
+
+  $('#h-title').textContent = `${data.numbers[mi] ?? mi + 1}小節目の調と和音`;
+  let html = `<div class="h-key"><div><small>この部分の調（実音）</small><b>${germanKeyName(secKey)}</b><span>${japaneseKeyName(secKey)}</span></div>
+    <small class="note">調号 ${keySigLabel(data.sig[mi] ?? 0)}${sec?.fromScore ? '' : '・長調か短調かは音の使われ方から判定'}</small>`;
+  if (loc && germanKeyName(loc) !== germanKeyName(secKey)) {
+    html += `<div class="h-mod">この辺りは <b>${germanKeyName(loc)}</b>（${japaneseKeyName(loc)}）に聞こえます（一時的な転調の可能性）</div>`;
+  }
+  html += '</div>';
+  if (!notes.length) {
+    html += '<p class="note">この位置で鳴っている音はありません（休符）。音符をタップしてください。</p>';
+  } else if (chord) {
+    html += `<div class="h-chord"><b>${esc(chord.symbol)}</b><span>${esc(chord.label)}</span>${chord.roman ? `<span class="roman">${esc(chord.roman)}</span>` : ''}
+      <small>根音 ${esc(chord.rootName)}（実音）</small></div>`;
+    const sorted = [...notes].sort((a, b) => b.midi - a.midi);
+    html += `<table class="h-table"><thead><tr><th>パート</th><th>吹く音</th><th>実音</th><th>和音の中で</th><th>純正律</th></tr></thead><tbody>`;
+    for (const n of sorted) {
+      const r = chord.roles.get(n.id);
+      html += `<tr><td>${esc(n.partName)}</td><td>${writtenLabel(n)}</td><td>${esc(germanName(n.concert))}</td>
+        <td>${esc(chord.unison ? '同じ音' : r?.role || '')}</td><td>${chord.unison ? fmtCents(0) : fmtCents(r?.cents ?? 0)}</td></tr>`;
+    }
+    html += '</tbody></table>';
+    html += `<p class="note">純正律の補正は、和音の根音を基準にして、平均律（チューナーの目盛り）から何セント上げ下げするとよく響くかの目安です。
+      目安：長3度 −14、短3度 +16、5度 +2、属七の7度 −31。全員が根音に合わせて耳で調整するのが基本です。</p>`;
+  }
+  if (sections.length) {
+    html += `<details class="h-flow" ${sections.length > 1 ? 'open' : ''}><summary>曲の調の流れ</summary><ul>${sections
+      .map(
+        (s) =>
+          `<li class="${s === sec ? 'cur' : ''}"><span>${esc(data.numbers[s.start] ?? String(s.start + 1))}〜${esc(data.numbers[s.end] ?? String(s.end + 1))}小節</span><b>${germanKeyName(s.key)}</b><small>${japaneseKeyName(s.key)}</small></li>`,
+      )
+      .join('')}</ul></details>`;
+  }
+  body.innerHTML = html;
+  card.hidden = false;
+  setHarmHighlight(notes.map((n) => n.id));
+}
+
 // ---------- 表示シート・全画面 ----------
 
 function toggleSheet(id: string) {
@@ -1649,6 +1789,8 @@ function syncViewSheet() {
   $<HTMLSelectElement>('#set-names').value = settings.noteNames;
   $<HTMLInputElement>('#set-keyhint').checked = settings.keyHint;
   $<HTMLInputElement>('#set-mnum2').checked = settings.mnum;
+  $<HTMLInputElement>('#set-harmony').checked = settings.harmony;
+  $('#btn-harmony').hidden = !settings.harmony;
   $('#zoom-value').textContent = `${settings.zoom}%`;
 }
 

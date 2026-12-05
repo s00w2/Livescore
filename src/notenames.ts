@@ -23,13 +23,13 @@ export function intervalForSemitones(semis: number): [number, number] {
   return [dia + Math.floor(semis / 12) * 7, semis];
 }
 
-interface Pitch {
+export interface Pitch {
   step: number; // 0=C .. 6=B
   alter: number;
   octave: number;
 }
 
-function transpose(p: Pitch, dia: number, chrom: number): Pitch {
+export function transpose(p: Pitch, dia: number, chrom: number): Pitch {
   const semi = p.octave * 12 + STEP_SEMI[p.step] + p.alter + chrom;
   const di = p.octave * 7 + p.step + dia;
   const octave = Math.floor(di / 7);
@@ -55,7 +55,7 @@ export function keyName(fifths: number): string {
 
 const accText = (a: number) => (a === 0 ? '' : a === 1 ? '♯' : a === -1 ? '♭' : a === 2 ? '𝄪' : a === -2 ? '𝄫' : '');
 
-function germanName(p: Pitch): string {
+export function germanName(p: Pitch): string {
   const base = ['C', 'D', 'E', 'F', 'G', 'A', 'H'][p.step];
   if (p.step === 6 && p.alter === -1) return 'B';
   if (p.step === 6 && p.alter === -2) return 'Heses';
