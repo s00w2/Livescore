@@ -63,10 +63,39 @@ export async function imageFileToPage(file: File): Promise<PageImage> {
   return { blob, url: URL.createObjectURL(blob), width: canvas.width, height: canvas.height, label: file.name };
 }
 
-export async function checkServer(url = getOmrUrl()): Promise<{ ok: boolean; message: string }> {
+/** Windows 用 OMR アプリ（FumenLive OMR）が待ち受けるアドレス */
+export const LOCAL_OMR_URL = 'http://localhost:7860';
+let activeUrl = '';
+
+/**
+ * 使える OMR サーバーを探す。設定された URL → 同じ PC の FumenLive OMR の順に試す。
+ * 見つかったものを以降の認識に使う（設定は不要）。
+ */
+export async function findServer(): Promise<{ ok: boolean; message: string; url?: string }> {
+  const candidates = [...new Set([getOmrUrl(), LOCAL_OMR_URL].filter(Boolean))];
+  let last = '';
+  for (const url of candidates) {
+    const r = await checkServer(url, 2500);
+    if (r.ok) {
+      activeUrl = url;
+      return { ...r, url };
+    }
+    last = r.message;
+  }
+  return {
+    ok: false,
+    message:
+      'OMRサーバーが見つかりません。\n' +
+      '・このPCで読み取る場合：Windows の「FumenLive OMR」を起動してから、もう一度お試しください。\n' +
+      '・iPad などから読み取る場合：FumenLive OMR の「iPad・スマホから使う」で表示される QR コードを読み取ってください。' +
+      (last ? `\n（詳細: ${last}）` : ''),
+  };
+}
+
+export async function checkServer(url = getOmrUrl(), timeoutMs = 8000): Promise<{ ok: boolean; message: string }> {
   if (!url) return { ok: false, message: 'OMRサーバーのURLが設定されていません' };
   try {
-    const r = await fetch(url + '/health', { method: 'GET' });
+    const r = await fetch(url + '/health', { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
     if (!r.ok) return { ok: false, message: `サーバーエラー (${r.status})` };
     const j = await r.json();
     return { ok: true, message: `接続OK（${j.engine || 'homr'} ${j.version || ''}）` };
@@ -77,8 +106,8 @@ export async function checkServer(url = getOmrUrl()): Promise<{ ok: boolean; mes
 
 /** 1 ページを認識。サーバー側はジョブ方式（長時間の処理でもタイムアウトしにくい） */
 export async function recognizePage(page: PageImage, onStatus?: (msg: string) => void, signal?: AbortSignal): Promise<string> {
-  const url = getOmrUrl();
-  if (!url) throw new Error('OMRサーバーのURLが設定されていません（設定 → OMRサーバー）');
+  const url = activeUrl || getOmrUrl();
+  if (!url) throw new Error('OMRサーバーが見つかりません');
   const fd = new FormData();
   fd.append('file', page.blob, 'page.png');
   const r = await fetch(url + '/jobs', { method: 'POST', body: fd, signal });

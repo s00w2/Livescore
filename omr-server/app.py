@@ -40,6 +40,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+
+@app.middleware("http")
+async def private_network_access(request, call_next):
+    """https の公開サイトから http://localhost を呼ぶとき、Chrome/Edge が求める許可ヘッダーを付ける"""
+    response = await call_next(request)
+    if request.headers.get("access-control-request-private-network"):
+        response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
+
+
 WORK = Path(tempfile.mkdtemp(prefix="omr-"))
 jobs: "OrderedDict[str, dict]" = OrderedDict()
 lock = threading.Lock()

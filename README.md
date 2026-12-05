@@ -29,30 +29,35 @@ Newzik の LiveScore を参考にした個人開発のオープンソース実�
    - ビルド コマンド: `npm run build`
    - ビルド出力ディレクトリ: `dist`
    - 環境変数（任意）: `NODE_VERSION` = `22`（`.node-version` があるので通常は不要）
-   - 環境変数（任意）: `VITE_OMR_URL` = OMR サーバーの URL（入れておくと設定不要になる）
 4. 「保存してデプロイ」→ `https://xxxx.pages.dev` で使えるようになります
 
 以後は GitHub に push するたびに自動で更新されます。
 最大のファイル（楽譜エンジンの WASM、約 8MB）も Cloudflare Pages の上限（1ファイル 25MB）に収まります。
 
-## OMR サーバーを立てる（PDF から読み取る場合）
+## PDF・写真から読み取る（Windows 用 FumenLive OMR）
 
-楽譜認識（OMR）は重い処理なので、Cloudflare の無料枠では動かせません。
-`omr-server/` を **Hugging Face Spaces（無料の CPU）** に置くのがいちばん簡単です。
+楽譜認識（OMR）は重い処理なので、**Windows PC で「FumenLive OMR」を起動している間だけ**動かします。
+インストール作業や設定は不要で、起動するだけです。
 
-1. [Hugging Face](https://huggingface.co/) にログイン →「New Space」
-2. Space SDK に **Docker**（Blank）を選んで作成
-3. `omr-server/` の 4 ファイル（`Dockerfile` `app.py` `requirements.txt` `README.md`）をアップロード
-4. ビルドが終わると `https://<ユーザー名>-<Space名>.hf.space` で動きます（初回ビルドは 10 分ほど）
-5. Space の Settings → Variables に `ALLOWED_ORIGINS` = `https://xxxx.pages.dev` を設定（任意。未設定ならどこからでも呼べる）
-6. FumenLive の「⋯ → ⚙ 設定 → OMRサーバーのURL」に 4 の URL を入れて「接続テスト」
+### 使い方
+1. GitHub のこのページで「Code → Download ZIP」→ 好きな場所に展開
+2. `windows` フォルダの **`FumenLive-OMR.bat` をダブルクリック**
+   - 初回だけ Python・認識エンジン・モデル（約1GB）を自動でダウンロードします（数分）
+   - 初回にデスクトップへ「FumenLive OMR」のショートカットを作ります。次回からはそれを開くだけ
+   - 「WindowsによってPCが保護されました」と出たら「詳細情報 → 実行」を押してください
+3. 「FumenLive を開く」を押す（初回だけ FumenLive の URL を聞かれます。次回からは起動時に自動で開きます）
+4. FumenLive で「📷 PDF・画像から読み取る」→ **同じ PC の FumenLive OMR が自動で使われます**（設定不要）
+5. 終わったらウィンドウを閉じる → すべて停止します
 
-自分の PC で動かす場合: `docker build -t fumenlive-omr omr-server && docker run -p 7860:7860 fumenlive-omr`
-→ URL は `http://localhost:7860`（Chrome なら https のページからも呼べます。Safari は不可）。
+### iPad・スマホから読み取りたいとき
+FumenLive OMR の「**iPad・スマホから使う**」を押すと QR コードが出ます。
+iPad のカメラで読み取ると FumenLive が開き、PC の OMR が自動で使えるようになります（PC 側は起動したままにしてください）。
 
-注意
-- 無料の Space はしばらく使わないと休止し、最初の 1 回は起動に時間がかかります。
-- 1 ページの認識に CPU で数十秒〜数分かかります。
+### 補足
+- 必要なものはすべて `windows/.tools` フォルダに入ります。PC の他の場所には何もインストールしません。やめるときはフォルダごと削除すれば OK
+- 目安のスペック: メモリ 8GB 以上推奨（最低 4GB）。1ページ数十秒〜1分ほど
+- Chrome / Edge で「ローカルネットワークへのアクセス」の許可を求められたら「許可」を押してください
+- 上級者向け: `omr-server/` は Docker でも動かせます（`docker build -t fumenlive-omr omr-server && docker run -p 7860:7860 fumenlive-omr`）
 
 ## 読み取り精度について（正直なところ）
 
@@ -90,7 +95,8 @@ src/
   instruments.ts  吹奏楽の楽器プリセットと移調設定
   omr.ts          PDF→画像変換と OMR サーバーとの通信
   library.ts      IndexedDB への保存
-omr-server/       homr を HTTP から使う OMR サーバー（Docker / Hugging Face Spaces）
+omr-server/       homr を HTTP から使う OMR サーバー
+windows/          Windows 用 FumenLive OMR（ダブルクリックで起動）
 scripts/          サンプル曲の生成スクリプト
 public/           サンプル曲・アイコン・Service Worker
 ```

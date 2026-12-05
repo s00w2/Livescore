@@ -251,10 +251,10 @@
       <form method="dialog">
         <h3>設定</h3>
         <label class="field">OMRサーバーのURL
-          <input id="set-omr-url" type="url" placeholder="https://xxxx.hf.space" />
+          <input id="set-omr-url" type="url" placeholder="空欄で自動（このPCの FumenLive OMR）" />
         </label>
         <div class="row"><button type="button" id="set-omr-test">接続テスト</button><span id="set-omr-result"></span></div>
-        <p class="note">PDFから読み取るには homr を動かすサーバーが必要です。README の手順で Hugging Face Spaces に無料で立てられます。</p>
+        <p class="note">ふだんは空欄のままで大丈夫です。同じPCで Windows 用の「FumenLive OMR」を起動していれば自動で使われます。iPad からは FumenLive OMR の QR コードを読み取ると自動で設定されます。</p>
         <label class="check"><input type="checkbox" id="set-samples" /> 楽器のサンプル音源で再生（オフにすると簡易音源・オフラインでも可）</label>
         <label class="check"><input type="checkbox" id="set-multirest" /> パート譜で連続する休みを複数小節休符にまとめる</label>
         <label class="check"><input type="checkbox" id="set-mnum" /> すべての小節に小節番号を表示</label>

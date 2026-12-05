@@ -8,7 +8,7 @@ import {
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
 import { listScores, getScore, saveScore, deleteScore, newScoreId, requestPersist, type ScoreRecord, type SourceFile } from './library';
-import { pdfToImages, imageFileToPage, recognizePage, checkServer, getOmrUrl, setOmrUrl, type PageImage } from './omr';
+import { pdfToImages, imageFileToPage, recognizePage, checkServer, findServer, getOmrUrl, setOmrUrl, type PageImage } from './omr';
 import type { VerovioToolkit } from 'verovio/esm';
 
 // ---------- 小道具 ----------
@@ -112,6 +112,7 @@ async function init() {
   // 再生用（全パート）に別の toolkit を使う
   midiTk = await newToolkit();
   status('');
+  applyOmrUrlFromLink();
   resolveReady();
   void requestPersist();
   // 前回開いていた楽譜
@@ -121,6 +122,22 @@ async function init() {
     if (r) await openRecord(r);
   }
   if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+/** ?omr=https://... 付きのリンクで開かれたら OMR サーバーの URL を設定（Colab から 1 タップで設定するため） */
+function applyOmrUrlFromLink() {
+  const params = new URLSearchParams(location.search);
+  const url = params.get('omr');
+  if (!url) return;
+  if (/^https:\/\/[\w.-]+(:\d+)?\/?$/.test(url) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(url)) {
+    setOmrUrl(url.replace(/\/+$/, ''));
+    status('OMRサーバーを設定しました: ' + url);
+  } else {
+    status('OMRサーバーのURLが正しくありません', { error: true });
+  }
+  params.delete('omr');
+  const rest = params.toString();
+  history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
 }
 
 // ---------- 楽譜の表示 ----------
@@ -784,9 +801,10 @@ async function runOmr(files: File[]) {
       pagesBox.appendChild(d);
       return d;
     });
-    const srv = await checkServer();
+    say('OMRサーバーを探しています…');
+    const srv = await findServer();
     if (!srv.ok) {
-      say(`${srv.message}\n\n⚙ 設定 から OMR サーバーの URL を設定してください（README に無料で立てる手順があります）。`);
+      say(srv.message);
       return;
     }
     const docs: Document[] = [];
