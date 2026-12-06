@@ -93,6 +93,8 @@
           <button id="page-indicator" title="ページ・小節・練習番号へ移動"></button>
           <button id="pn-next" aria-label="次のページ" data-icon="right"></button>
         </div>
+        <button id="key-chip" class="key-chip" hidden title="タップで各楽器の調"></button>
+        <div id="key-pop" class="jpop key-pop" hidden></div>
         <div id="measure-pop" class="mpop" hidden>
           <span id="mp-label"></span>
           <button id="mp-play" class="primary" data-icon="play"><span>ここから再生</span></button>
@@ -365,7 +367,8 @@
       </label>
       <label class="check"><input type="checkbox" id="set-keyhint" /> 調号のそばに実音の調を表示（例：実音 B♭）</label>
       <label class="check"><input type="checkbox" id="set-mnum2" /> すべての小節に小節番号</label>
-      <label class="check"><input type="checkbox" id="set-harmony" /> <span><b>調と和音の分析</b>（音符をタップすると、何 Dur か・何の和音か・各パートが純正律で何セント直すかを表示）</span></label>
+      <label class="check"><input type="checkbox" id="set-keybadge" /> <span><b>今の調を表示</b>（何Dur・何Major・○長調。すべての楽器を合わせた実際の響きの調と、各楽器の楽譜ではどの調かを表示）</span></label>
+      <label class="check"><input type="checkbox" id="set-harmony" /> <span><b>調と和音の分析</b>（音符をタップすると、何 Dur か・何の和音か・各パートが純正律で何セント直すか・ピアノで何の音を弾けば合わせられるかを表示）</span></label>
       <div class="seg" id="seg-theme">
         <button data-theme="light">ライト</button>
         <button data-theme="sepia">セピア</button>
@@ -445,6 +448,7 @@
           <li><b>ドレミ表示</b>：「Aa」→「音符の下に音名を表示」。楽譜どおりの音名か、実音（ピアノの音）の音名かを選べます。ドイツ音名・移動ドにも対応。</li>
           <li><b>調と和音の分析</b>：「Aa」→「調と和音の分析」をオンにして音符をタップすると、その部分が何 Dur（何調）か、鳴っている和音、各パートの音が和音の何の音か（根音・第3音など）と、純正律で響かせるには何セント上げ下げするかを表示します。再生中は自動で更新されます。</li>
           <li><b>♯・♭ を読みやすく</b>：「Aa」→「♯・♭ を読みやすく」。ミ♯→ファ、ド♭→シ、ダブルシャープ・ダブルフラットなどを、同じ高さの読みやすい音名で表示します。「調に合わせる」では、変ロ長調のラ♯→シ♭のように、調号にある音で書ける音はそちらにそろえます（移調表示にも対応。保存データは変えません）。</li>
+          <li><b>今の調を表示</b>：「Aa」→「今の調を表示」。楽譜の左上に、すべての楽器を合わせた実際の響きの調を「B♭-Dur・B♭ Major・変ロ長調」のように表示します（再生位置・ページに合わせて変わります）。タップすると、各楽器の楽譜ではどの調で書かれているか（B♭クラリネットは C-Dur など）がわかります。</li>
           <li><b>実音の調</b>：移調楽器の楽譜では、調号のそばに「実音 B♭」のように、合奏全体の調を表示します。</li>
           <li><b>スマホ・タブレット</b>：2本指で拡大・縮小、左右にスワイプでページめくり。「⛶」で楽譜だけの全画面表示。</li>
           <li><b>読み取りチェック</b>：PDF・画像から読み取ると、拍の数が合わない小節・1パートだけ違う調号や拍子・楽器の音域外の音・読み取り結果が食い違った小節を自動で探して「チェック」タブ（⚠）に一覧表示します。確実に直せるものは自動で直します。タップで原本と並べて確認できます。</li>

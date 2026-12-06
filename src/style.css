@@ -864,3 +864,65 @@ body.focus #toolbar, body.focus #transport { display: none; }
 body:has(#empty:not([hidden])) :is(#view-part, #transpose, #btn-zoom-in, #btn-zoom-out, #btn-panel, #btn-edit, #btn-compare, #btn-check, .tb-sep, #btn-view) { display: none !important; }
 body:has(#empty:not([hidden])) :is(#btn-rewind, #btn-stop, #btn-play, #time, #btn-loop-a, #btn-loop-b, #btn-harmony, #progress) { display: none !important; }
 :root[data-theme='dark'] #page-nav { background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.4); }
+
+/* ---------- 今の調 ---------- */
+.key-chip {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 14px;
+  min-height: 36px;
+  border-radius: 999px;
+  background: var(--surface);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh-2);
+  white-space: nowrap;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  animation: pop-in 0.2s var(--spring);
+}
+.key-chip:active { transform: translateX(-50%) scale(0.97); }
+.key-chip small { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+.key-chip b { font-size: 16px; font-weight: 800; letter-spacing: -0.01em; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.key-chip span { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.key-chip em { font-style: normal; font-size: 11.5px; color: #b45309; font-weight: 600; }
+.key-pop { top: 56px; bottom: auto; max-height: calc(100% - 120px); overflow: auto; width: min(480px, calc(100% - 16px)); }
+.kp-main { background: var(--surface-2); border-radius: 14px; padding: 10px 12px; margin-bottom: 10px; }
+.kp-main > div { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.kp-main b { font-size: 26px; letter-spacing: -0.02em; }
+.kp-main small { color: var(--muted); font-size: 12px; }
+.kp-table td b { font-size: 14px; }
+@media (max-width: 640px) {
+  .key-chip { top: 8px; gap: 6px; padding: 4px 12px; }
+  .key-chip small, .key-chip .ja { display: none; }
+}
+/* 鳴っている音・ピアノ */
+.h-notes { margin: 8px 0 12px; }
+.h-notes > small, .h-sub { font-size: 11.5px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; }
+.h-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.h-chips span { display: inline-flex; flex-direction: column; align-items: center; min-width: 46px; padding: 6px 10px; border-radius: 12px; background: var(--surface-2); }
+.h-chips span.root { background: rgba(217, 85, 155, 0.14); box-shadow: inset 0 0 0 1.5px rgba(217, 85, 155, 0.5); }
+.h-chips b { font-size: 18px; }
+.h-chips small { font-size: 11px; color: var(--muted); }
+.h-chips i { font-style: normal; color: var(--muted); font-size: 12px; }
+.h-notes p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.6; }
+.h-piano { --k-on: #8b8bff; --k-root: #e0559b; background: var(--surface-2); border-radius: 16px; padding: 10px 12px; margin: 10px 0 12px; }
+.piano { width: 100%; height: auto; max-height: 90px; display: block; margin: 8px 0 6px; }
+.h-keys { margin: 4px 0 8px; font-weight: 700; font-size: 15px; }
+.h-keys small { font-weight: 500; color: var(--muted); font-size: 11px; margin-left: 2px; }
+.h-piano .row { margin-bottom: 4px; }
+.h-piano .row button .ico { width: 15px; height: 15px; }
+.kdot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin: 0 2px 0 6px; }
+.kdot.on { background: #8b8bff; }
+.kdot.root { background: #e0559b; }
+.hplay { min-width: 30px !important; min-height: 30px !important; width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); }
+.hplay .ico { width: 13px; height: 13px; }
+.row button.primary, .row button.primary:hover { background: var(--grad); color: #fff; }
+.key-chip { background: color-mix(in srgb, var(--surface-solid) 94%, transparent); }

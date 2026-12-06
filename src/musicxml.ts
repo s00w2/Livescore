@@ -371,8 +371,69 @@ export function extractParts(doc: Document, partIds: string[]): Document {
       if (c.tagName === 'part-group' && keep.size <= 1) c.remove();
     }
   }
-  for (const p of kids(root, 'part')) if (!keep.has(p.getAttribute('id') || '')) p.remove();
+  // テンポ記号は上のパート（フルートなど）にしか書かれていないことが多いので、
+  // 表示するパートにテンポの指定がなければ写す（再生・カーソルのテンポがずれないように）
+  const allParts = kids(root, 'part');
+  const kept = allParts.filter((p) => keep.has(p.getAttribute('id') || ''));
+  if (kept.length && kept.length < allParts.length) copyTempos(allParts, kept[0]);
+  for (const p of allParts) if (!keep.has(p.getAttribute('id') || '')) p.remove();
   return out;
+}
+
+/** 小節の中での位置（4分音符 = 1）ごとに、テンポを指定している要素を集める */
+function tempoMarks(measure: Element, divisions: number): { q: number; el: Element }[] {
+  const out: { q: number; el: Element }[] = [];
+  let pos = 0;
+  for (const c of kids(measure)) {
+    if (c.tagName === 'note') {
+      if (!kid(c, 'chord') && !kid(c, 'grace')) pos += num(c, 'duration', 0);
+    } else if (c.tagName === 'backup') pos -= num(c, 'duration', 0);
+    else if (c.tagName === 'forward') pos += num(c, 'duration', 0);
+    else if ((c.tagName === 'direction' && kid(c, 'sound')?.hasAttribute('tempo')) || (c.tagName === 'sound' && c.hasAttribute('tempo'))) {
+      out.push({ q: (pos + num(c, 'offset', 0)) / divisions, el: c });
+    }
+  }
+  return out;
+}
+
+function copyTempos(parts: Element[], target: Element) {
+  const divsOf = (part: Element) => {
+    const res: number[] = [];
+    let d = 1;
+    for (const m of kids(part, 'measure')) {
+      for (const a of kids(m, 'attributes')) if (kid(a, 'divisions')) d = num(a, 'divisions', 1) || 1;
+      res.push(d);
+    }
+    return res;
+  };
+  const tMeasures = kids(target, 'measure');
+  const tDivs = divsOf(target);
+  for (const src of parts) {
+    if (src === target) continue;
+    const sDivs = divsOf(src);
+    kids(src, 'measure').forEach((m, i) => {
+      const tm = tMeasures[i];
+      if (!tm) return;
+      const marks = tempoMarks(m, sDivs[i]);
+      if (!marks.length || tempoMarks(tm, tDivs[i]).length) return;
+      for (const { q, el } of marks) {
+        const c = el.cloneNode(true) as Element;
+        for (const x of ['offset', 'staff', 'voice']) kid(c, x)?.remove();
+        const off = Math.round(q * tDivs[i]);
+        if (off > 0 && c.tagName === 'direction') {
+          const o = c.ownerDocument.createElement('offset');
+          o.textContent = String(off);
+          const snd = kid(c, 'sound');
+          c.insertBefore(o, snd || null);
+        }
+        if (c.tagName === 'direction') c.setAttribute('placement', 'above');
+        // 小節の頭（属性・改ページ情報の後ろ）に入れる
+        let ref: Element | null = tm.firstElementChild;
+        while (ref && ['attributes', 'print', 'barline'].includes(ref.tagName) && ref.getAttribute('location') !== 'right') ref = ref.nextElementSibling;
+        tm.insertBefore(c, ref);
+      }
+    });
+  }
 }
 
 /** パート譜用：連続する全休符小節を複数小節休符にまとめる */

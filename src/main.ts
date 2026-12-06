@@ -7,7 +7,7 @@ import {
 } from './musicxml';
 import {
   prepareScore, keySections, localKey, analyzeChord, chordNoteFromElement, germanKeyName, japaneseKeyName, keySigLabel, keyFromFifths,
-  doremiName, type ScoreHarmonyData, type ChordNote,
+  doremiName, englishName, englishKeyName, writtenKey, keyAt, type ScoreHarmonyData, type ChordNote,
 } from './harmony';
 import { germanName } from './notenames';
 import { checkScore, fixIssue, autoFix, type Issue } from './check';
@@ -76,6 +76,7 @@ interface Settings {
   omrMode: 'accurate' | 'fast';
   checkMinor: boolean;
   respell: RespellMode;
+  keyBadge: boolean;
 }
 const settings: Settings = {
   samples: true,
@@ -101,6 +102,7 @@ const settings: Settings = {
   omrMode: 'accurate',
   checkMinor: false,
   respell: 'off',
+  keyBadge: false,
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
@@ -291,6 +293,9 @@ function refresh(keepPage = true) {
   $('#empty').hidden = true;
   midiDirty = true;
   if (selectedId) view.select(selectedId);
+  keyChipMi = -2;
+  if (!settings.keyBadge) updateKeyChip();
+  else keyChipFromPage();
   updatePageIndicator();
   renderParts();
   updateCompare();
@@ -870,6 +875,7 @@ function updateCursor() {
   try {
     const els = view.tk.getElementsAtTime(ms) as { notes?: string[]; measure?: string; page?: number };
     view.setHighlighted(els.notes || [], settings.follow && !editing, els.measure);
+    if (settings.keyBadge && els.measure) updateKeyChip(viewMeasureIndex(els.measure));
     updatePageIndicator();
     if (player.playing && !$('#harmony-card').hidden) showHarmony(ms, false);
   } catch {
@@ -1055,6 +1061,7 @@ function turnPage(dir: 1 | -1) {
   if (dir > 0) view.next();
   else view.prev();
   updatePageIndicator();
+  keyChipFromPage();
 }
 
 function closePops() {
@@ -1082,20 +1089,21 @@ function measureAt(x: number, y: number): Element | undefined {
 
 /** 小節の始まりの時刻（ミリ秒） */
 function measureStartMs(m: Element): number {
+  preparePlayback();
+  // 小節そのものの時刻がいちばん確か（休符だけの小節も正しく取れる）
+  try {
+    const t = view.tk.getTimeForElement(m.id) as number;
+    if (typeof t === 'number' && t >= 0 && !isNaN(t)) return t;
+  } catch {
+    /* noop */
+  }
+  // だめなら音符の時刻から（見つからない要素は 0 が返ることがあるので 0 は信用しない）
   let best = Infinity;
-  for (const n of Array.from(m.querySelectorAll('g.note, g.rest, g.mRest, g.multiRest'))) {
+  for (const n of Array.from(m.querySelectorAll('g.note, g.rest'))) {
     const t = timeOf(n.id);
-    if (t >= 0 && t < best) best = t;
+    if (t > 0 && t < best) best = t;
   }
-  if (best === Infinity) {
-    try {
-      const t = view.tk.getTimeForElement(m.id) as number;
-      if (t >= 0) best = t;
-    } catch {
-      /* noop */
-    }
-  }
-  return best === Infinity ? -1 : best;
+  return best === Infinity ? 0 : best;
 }
 
 /** 小節の終わり（次の小節の始まり）の時刻（ミリ秒） */
@@ -1791,6 +1799,21 @@ function bindUi() {
     saveSettings();
     refresh(true);
   };
+  $<HTMLInputElement>('#set-keybadge').checked = settings.keyBadge;
+  $<HTMLInputElement>('#set-keybadge').onchange = (e) => {
+    settings.keyBadge = (e.target as HTMLInputElement).checked;
+    saveSettings();
+    keyChipMi = -2;
+    lastCursorMs = -1;
+    updateKeyChip();
+    updateCursor();
+    if (keyChipMi < 0) keyChipFromPage();
+  };
+  $('#key-chip').onclick = () => {
+    const pop = $('#key-pop');
+    pop.hidden = !pop.hidden;
+    if (!pop.hidden) renderKeyPop();
+  };
   $<HTMLInputElement>('#set-harmony').onchange = (e) => {
     settings.harmony = (e.target as HTMLInputElement).checked;
     saveSettings();
@@ -1954,6 +1977,7 @@ function bindUi() {
   jpPage.onchange = () => {
     view.goToPage(parseInt(jpPage.value, 10));
     updatePageIndicator();
+    keyChipFromPage();
   };
   $('#jp-first').onclick = () => {
     view.goToPage(1);
@@ -2147,6 +2171,105 @@ const fmtCents = (c: number) => {
 const writtenLabel = (n: ChordNote) => `${doremiName(n.written)}<small>${n.written.octave}</small>`;
 
 /** ms の位置で鳴っている音から、調と和音・純正律の補正を表示 */
+// ---------- 今の調（合奏の調）の表示 ----------
+
+let keyChipMi = -2;
+
+/** 止まっているときは、表示しているページの最初の小節の調 */
+function keyChipFromPage() {
+  if (!settings.keyBadge || player.playing) return;
+  const p = view.currentPage();
+  const first = document.querySelector(`#score .page[data-page="${p}"] g.measure`) || document.querySelector('#score g.measure');
+  if (first) updateKeyChip(viewMeasureIndex(first.id));
+}
+
+function viewMeasureIndex(measureId: string): number {
+  if (!fullDoc) return -1;
+  harmData ??= prepareScore(fullDoc);
+  try {
+    const n = (view.tk.getElementAttr(measureId) as { n?: string }).n;
+    return n !== undefined ? harmData.numbers.indexOf(n) : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function keyNames(k: ReturnType<typeof keyFromFifths>): string {
+  return `<b>${esc(germanKeyName(k))}</b><span>${esc(englishKeyName(k))}</span><span class="ja">${esc(japaneseKeyName(k))}</span>`;
+}
+
+function updateKeyChip(mi?: number) {
+  const chip = $('#key-chip');
+  if (!settings.keyBadge || !fullDoc || !rec) {
+    chip.hidden = true;
+    $('#key-pop').hidden = true;
+    return;
+  }
+  if (mi === undefined || mi < 0 || mi === keyChipMi) return;
+  keyChipMi = mi;
+  harmData ??= prepareScore(fullDoc);
+  const { key, local } = keyAt(harmData, mi);
+  chip.innerHTML = `<small>合奏の調（実音）</small>${keyNames(key)}${local ? `<em>この辺りは ${esc(germanKeyName(local))} 寄り</em>` : ''}`;
+  chip.hidden = false;
+  if (!$('#key-pop').hidden) renderKeyPop();
+}
+
+/** 各楽器の楽譜ではどの調で書かれているか */
+function renderKeyPop() {
+  if (!fullDoc || keyChipMi < 0) return;
+  harmData ??= prepareScore(fullDoc);
+  const data = harmData;
+  const { key, local } = keyAt(data, keyChipMi);
+  let html = `<div class="sheet-head"><strong>${esc(data.numbers[keyChipMi] ?? '')}小節目の調</strong><button id="kp-close" aria-label="閉じる">${icon('x')}</button></div>
+    <div class="kp-main"><small>合奏全体（すべての楽器を合わせた実際の響き）</small><div>${keyNames(key)}</div>
+    ${local ? `<p class="h-mod">この辺りは <b>${esc(germanKeyName(local))}</b>（${esc(englishKeyName(local))}・${esc(japaneseKeyName(local))}）に聞こえます</p>` : ''}</div>
+    <table class="h-table kp-table"><thead><tr><th>楽器</th><th>楽譜に書かれた調（記譜）</th><th></th></tr></thead><tbody>`;
+  const seen = new Set<string>();
+  for (const p of data.parts) {
+    if (p.percussion) continue;
+    const wk = writtenKey(key, p);
+    const label = `${p.name}`;
+    if (seen.has(label + germanKeyName(wk))) continue;
+    seen.add(label + germanKeyName(wk));
+    const same = germanKeyName(wk) === germanKeyName(key);
+    html += `<tr><td>${esc(label)}</td><td><b>${esc(germanKeyName(wk))}</b> <small>${esc(englishKeyName(wk))}</small></td><td class="note">${same ? '実音と同じ' : `→ 実音 ${esc(germanKeyName(key))}`}</td></tr>`;
+  }
+  html += `</tbody></table><p class="note">移調楽器（B♭・E♭・F 管など）は、楽譜に書かれた調と実際に鳴る調が違います。上の表で、みんなの楽譜の調が合奏ではどの調になるかがわかります。</p>`;
+  const pop = $('#key-pop');
+  pop.innerHTML = html;
+  pop.querySelector('#kp-close')!.addEventListener('click', () => (pop.hidden = true));
+}
+
+/** 鍵盤の図（実音の midi を色付け） */
+function pianoSvg(midis: number[], rootPc: number): string {
+  if (!midis.length) return '';
+  const lo = Math.min(...midis) - (Math.min(...midis) % 12);
+  let hi = Math.max(...midis) + (11 - (Math.max(...midis) % 12));
+  if (hi - lo < 23) hi = lo + 23;
+  const isBlack = (m: number) => [1, 3, 6, 8, 10].includes(((m % 12) + 12) % 12);
+  const W = 16;
+  const whites: number[] = [];
+  for (let m = lo; m <= hi; m++) if (!isBlack(m)) whites.push(m);
+  const xOf = new Map<number, number>();
+  whites.forEach((m, i) => xOf.set(m, i * W));
+  const on = new Set(midis);
+  const fill = (m: number, base: string) => (on.has(m) ? (((m % 12) + 12) % 12 === rootPc ? 'var(--k-root)' : 'var(--k-on)') : base);
+  let svg = `<svg class="piano" viewBox="0 0 ${whites.length * W} 64" preserveAspectRatio="xMidYMid meet">`;
+  for (const m of whites) {
+    svg += `<rect x="${xOf.get(m)! + 0.5}" y="0.5" width="${W - 1}" height="63" rx="3" fill="${fill(m, '#fff')}" stroke="#9aa0ad" stroke-width="1"/>`;
+    if (m === 60) svg += `<circle cx="${xOf.get(m)! + W / 2}" cy="56" r="2.4" fill="#9aa0ad"/>`;
+    if (m % 12 === 0) svg += `<text x="${xOf.get(m)! + W / 2}" y="49" font-size="7" text-anchor="middle" fill="#6b7280">C${m / 12 - 1}</text>`;
+  }
+  for (let m = lo; m <= hi; m++) {
+    if (!isBlack(m)) continue;
+    const x = (xOf.get(m - 1) ?? 0) + W - 5;
+    svg += `<rect x="${x}" y="0" width="10" height="38" rx="2" fill="${fill(m, '#1f2330')}"/>`;
+  }
+  return svg + '</svg>';
+}
+
+const octName = (p: { step: number; alter: number; octave: number }) => `${englishName(p)}${p.octave}`;
+
 function showHarmony(ms: number, force: boolean) {
   const card = $('#harmony-card');
   const body = $('#h-body');
@@ -2202,12 +2325,34 @@ function showHarmony(ms: number, force: boolean) {
   } else if (chord) {
     html += `<div class="h-chord"><b>${esc(chord.symbol)}</b><span>${esc(chord.label)}</span>${chord.roman ? `<span class="roman">${esc(chord.roman)}</span>` : ''}
       <small>根音 ${esc(chord.rootName)}（実音）</small></div>`;
+    // 鳴っている音（実音）と、合わさった響き
+    const byMidi = new Map<number, ChordNote>();
+    for (const n of notes) if (!byMidi.has(n.midi)) byMidi.set(n.midi, n);
+    const asc = [...byMidi.values()].sort((a, b) => a.midi - b.midi);
+    const pcSeen = new Set<number>();
+    const pcs = asc.filter((n) => {
+      const pc = ((n.midi % 12) + 12) % 12;
+      if (pcSeen.has(pc)) return false;
+      pcSeen.add(pc);
+      return true;
+    });
+    const rootPc = ((chord.root.step === undefined ? 0 : [0, 2, 4, 5, 7, 9, 11][chord.root.step] + chord.root.alter) % 12 + 12) % 12;
+    html += `<div class="h-notes"><small>鳴っている音（実音・低い順）</small><div class="h-chips">${pcs
+      .map((n) => `<span class="${((n.midi % 12) + 12) % 12 === rootPc ? 'root' : ''}"><b>${esc(germanName(n.concert))}</b><small>${esc(doremiName(n.concert))}</small></span>`)
+      .join('<i>＋</i>')}</div>
+      <p>${chord.unison ? 'みんな同じ音（ユニゾン・オクターブ）です。' : `これらが合わさって <b>${esc(chord.symbol)}</b>（${esc(chord.label)}）の響きになります。根音は <b>${esc(chord.rootName)}</b>（${esc(doremiName(chord.root))}）。`}</p></div>`;
+    html += `<div class="h-piano"><div class="h-sub">ピアノで合わせるなら（実音）</div>${pianoSvg(asc.map((n) => n.midi), rootPc)}
+      <p class="h-keys">${asc.map((n) => `${esc(octName(n.concert))}<small>${esc(doremiName(n.concert))}</small>`).join('・')}</p>
+      <div class="row"><button class="primary" data-midis="${asc.map((n) => n.midi).join(',')}" data-icon="play"><span>この和音を鳴らす</span></button>
+      <button data-midis="${asc.filter((n) => ((n.midi % 12) + 12) % 12 === rootPc).slice(0, 1).map((n) => n.midi).join(',') || asc[0].midi}"><span>根音だけ</span></button></div>
+      <p class="note">鍵盤の色：<span class="kdot on"></span>鳴っている音 <span class="kdot root"></span>根音（•は真ん中のド）。ピアノで根音を鳴らしながら、表の「純正律」の分だけ上げ下げして合わせます。</p></div>`;
     const sorted = [...notes].sort((a, b) => b.midi - a.midi);
-    html += `<table class="h-table"><thead><tr><th>パート</th><th>吹く音</th><th>実音</th><th>和音の中で</th><th>純正律</th></tr></thead><tbody>`;
+    html += `<table class="h-table"><thead><tr><th>パート</th><th>吹く音</th><th>実音</th><th>和音の中で</th><th>純正律</th><th></th></tr></thead><tbody>`;
     for (const n of sorted) {
       const r = chord.roles.get(n.id);
-      html += `<tr><td>${esc(n.partName)}</td><td>${writtenLabel(n)}</td><td>${esc(germanName(n.concert))}</td>
-        <td>${esc(chord.unison ? '同じ音' : r?.role || '')}</td><td>${chord.unison ? fmtCents(0) : fmtCents(r?.cents ?? 0)}</td></tr>`;
+      html += `<tr><td>${esc(n.partName)}</td><td>${writtenLabel(n)}</td><td>${esc(germanName(n.concert))}<small>${n.concert.octave}</small></td>
+        <td>${esc(chord.unison ? '同じ音' : r?.role || '')}</td><td>${chord.unison ? fmtCents(0) : fmtCents(r?.cents ?? 0)}</td>
+        <td><button class="hplay" data-midis="${n.midi}" aria-label="この音を鳴らす" title="ピアノでこの音（実音）を鳴らす">${icon('play')}</button></td></tr>`;
     }
     html += '</tbody></table>';
     html += `<p class="note">純正律の補正は、和音の根音を基準にして、平均律（チューナーの目盛り）から何セント上げ下げするとよく響くかの目安です。
@@ -2222,6 +2367,13 @@ function showHarmony(ms: number, force: boolean) {
       .join('')}</ul></details>`;
   }
   body.innerHTML = html;
+  hydrateIcons(body);
+  for (const b of Array.from(body.querySelectorAll<HTMLElement>('[data-midis]'))) {
+    b.onclick = () => {
+      const ms = b.dataset.midis!.split(',').map(Number).filter((x) => !isNaN(x));
+      void player.preview(ms, 0, ms.length > 1 ? 2.5 : 1.8);
+    };
+  }
   card.hidden = false;
   setHarmHighlight(notes.map((n) => n.id));
 }

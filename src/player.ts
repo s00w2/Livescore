@@ -54,13 +54,18 @@ export class Player {
   useSamples = true;
   private instruments = new Map<number, SoundfontInst | null>();
   private loading = new Map<number, Promise<SoundfontInst | null>>();
-  private startPos = 0;
-  private startCtx = 0;
+  /**
+   * 再生の時間軸：ctx の時刻 ctx に、楽譜上の位置 pos を鳴らす。反復で頭に戻るときは
+   * 戻る時刻に新しい区間を足しておく（止めずに切れ目なく戻るため）
+   */
+  private segs: { ctx: number; pos: number }[] = [{ ctx: 0, pos: 0 }];
   private pos = 0;
   private nextIdx = 0;
   private nextBeat = 0;
   private timer?: number;
-  private active: { stop: (t?: number) => void; end: number }[] = [];
+  private active: { stop: (t?: number) => void; end: number; start: number }[] = [];
+  /** 先読みする長さ（実時間の秒）。ページの描画などで画面が一瞬止まっても音が遅れないように長めに */
+  private static readonly LOOKAHEAD = 0.75;
   onEnd?: () => void;
   onLoadProgress?: (msg: string) => void;
 
@@ -164,12 +169,37 @@ export class Player {
 
   get position(): number {
     if (!this.playing || !this.ctx) return this.pos;
-    return this.startPos + Math.max(0, this.ctx.currentTime - this.startCtx) * this.tempoFactor;
+    const now = this.ctx.currentTime;
+    let seg = this.segs[0];
+    for (const sg of this.segs) if (sg.ctx <= now) seg = sg;
+    return seg.pos + Math.max(0, now - seg.ctx) * this.tempoFactor;
   }
 
   /** カウントイン中か */
   get countingIn(): boolean {
-    return this.playing && !!this.ctx && this.ctx.currentTime < this.startCtx;
+    return this.playing && !!this.ctx && this.ctx.currentTime < this.segs[0].ctx;
+  }
+
+  /** 反復（A→B）が有効か */
+  private loopValid(): boolean {
+    return this.loop.a !== undefined && this.loop.b !== undefined && this.loop.b > this.loop.a + 0.01;
+  }
+
+  private noteIndexAt(t: number): number {
+    // 二分探索：t 以降に始まる最初の音
+    let lo = 0;
+    let hi = this.notes.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.notes[mid].time < t - 1e-6) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  private beatIndexAt(t: number): number {
+    const i = this.beatTimes.findIndex((b) => b >= t - 1e-6);
+    return i < 0 ? this.beatTimes.length : i;
   }
 
   async play(opts: { countIn?: boolean } = {}) {
@@ -179,13 +209,11 @@ export class Player {
     await this.loadInstruments();
     if (this.pos >= this.duration - 0.01) this.pos = this.loop.a ?? 0;
     this.stopClickOnly();
-    this.startPos = this.pos;
-    this.startCtx = ctx.currentTime + 0.08;
-    if (opts.countIn) this.scheduleCountIn();
-    this.nextIdx = this.notes.findIndex((n) => n.time >= this.startPos - 1e-6);
-    if (this.nextIdx < 0) this.nextIdx = this.notes.length;
-    this.nextBeat = this.beatTimes.findIndex((b) => b >= this.startPos - 1e-6);
-    if (this.nextBeat < 0) this.nextBeat = this.beatTimes.length;
+    let startCtx = ctx.currentTime + 0.06;
+    if (opts.countIn) startCtx = this.scheduleCountIn(startCtx, this.pos);
+    this.segs = [{ ctx: startCtx, pos: this.pos }];
+    this.nextIdx = this.noteIndexAt(this.pos);
+    this.nextBeat = this.beatIndexAt(this.pos);
     this.playing = true;
     this.timer = window.setInterval(() => this.schedule(), 25);
     this.schedule();
@@ -213,10 +241,18 @@ export class Player {
 
   /** テンポ（元のテンポに対する倍率）を変える。再生中も止めずに切り替える */
   setTempoFactor(f: number) {
+    if (f === this.tempoFactor) return;
     if (this.playing && this.ctx && !this.countingIn) {
+      // まだ鳴っていない先読み分を取り消して、今の位置から新しいテンポで組み直す
+      const now = this.ctx.currentTime;
       const pos = this.position;
-      this.startPos = pos;
-      this.startCtx = this.ctx.currentTime;
+      this.stopFuture(now + 0.01);
+      this.tempoFactor = f;
+      this.segs = [{ ctx: now + 0.01, pos }];
+      this.nextIdx = this.noteIndexAt(pos + 1e-4);
+      this.nextBeat = this.beatIndexAt(pos + 1e-4);
+      this.schedule();
+      return;
     }
     this.tempoFactor = f;
   }
@@ -235,13 +271,13 @@ export class Player {
     return { beats: Math.min(beats, 12), beatLen: beatLen > 0 ? beatLen : 0.5 };
   }
 
-  private scheduleCountIn() {
-    if (!this.beatTimes.length) return;
-    const { beats, beatLen } = this.beatInfoAt(this.startPos);
+  /** 1小節分のカウントを鳴らして、曲が始まる時刻を返す */
+  private scheduleCountIn(t0: number, pos: number): number {
+    if (!this.beatTimes.length) return t0;
+    const { beats, beatLen } = this.beatInfoAt(pos);
     const len = beatLen / this.tempoFactor;
-    const t0 = this.startCtx;
     for (let k = 0; k < beats; k++) this.click(t0 + k * len, k === 0, k, beats);
-    this.startCtx = t0 + beats * len;
+    return t0 + beats * len;
   }
 
   // ---------- メトロノームだけ鳴らす ----------
@@ -280,7 +316,20 @@ export class Player {
     }
   }
 
+  private beatTimers: { id: number; when: number }[] = [];
+
+  private clearBeatTimers(after = -Infinity) {
+    this.beatTimers = this.beatTimers.filter((b) => {
+      if (b.when > after) {
+        window.clearTimeout(b.id);
+        return false;
+      }
+      return true;
+    });
+  }
+
   private stopActive() {
+    this.clearBeatTimers();
     const now = this.ctx?.currentTime ?? 0;
     for (const a of this.active) {
       try {
@@ -292,47 +341,74 @@ export class Player {
     this.active = [];
   }
 
-  private toCtx(scoreTime: number) {
-    return this.startCtx + (scoreTime - this.startPos) / this.tempoFactor;
+  /** まだ鳴り始めていない音（時刻 t より後に始まる音）を取り消す */
+  private stopFuture(t: number) {
+    this.clearBeatTimers(t);
+    const keep: typeof this.active = [];
+    for (const a of this.active) {
+      if (a.start > t) {
+        try {
+          a.stop(t);
+        } catch {
+          /* noop */
+        }
+      } else keep.push(a);
+    }
+    this.active = keep;
   }
 
   private schedule() {
     const ctx = this.ctx!;
-    const lookahead = 0.3 * this.tempoFactor;
-    const horizon = this.position + lookahead;
-    // ループ
-    if (this.loop.a !== undefined && this.loop.b !== undefined && this.loop.b > this.loop.a && this.position >= this.loop.b) {
-      this.pause();
-      this.pos = this.loop.a;
-      void this.play();
-      return;
-    }
-    const limit = this.loop.b !== undefined && this.loop.a !== undefined && this.loop.b > this.loop.a ? this.loop.b : Infinity;
-    while (this.nextIdx < this.notes.length && this.notes[this.nextIdx].time < horizon) {
-      const n = this.notes[this.nextIdx++];
-      if (n.time >= limit) continue;
-      const tr = this.tracks[n.track];
-      const when = Math.max(ctx.currentTime, this.toCtx(n.time));
-      const dur = Math.max(0.05, n.dur / this.tempoFactor);
-      this.playNote(tr, n.midi, n.vel, when, dur);
-    }
-    if (this.metronome) {
-      while (this.nextBeat < this.beatTimes.length && this.beatTimes[this.nextBeat] < horizon) {
-        const bi = this.nextBeat++;
-        const bt = this.beatTimes[bi];
-        if (bt >= limit) continue;
-        // 小節内の何拍目か
-        let d = bi;
-        while (d > 0 && !this.downbeats.has(this.beatTimes[d])) d--;
-        let e = bi + 1;
-        while (e < this.beatTimes.length && !this.downbeats.has(this.beatTimes[e])) e++;
-        this.click(Math.max(ctx.currentTime, this.toCtx(bt)), this.downbeats.has(bt), bi - d, e - d);
-      }
-    }
-    // 古いノートの掃除
     const now = ctx.currentTime;
+    const horizonCtx = now + Player.LOOKAHEAD;
+    const tf = this.tempoFactor;
+    for (let guard = 0; guard < 16; guard++) {
+      const seg = this.segs[this.segs.length - 1];
+      const toCtx = (t: number) => seg.ctx + (t - seg.pos) / tf;
+      const horizon = seg.pos + (horizonCtx - seg.ctx) * tf;
+      // 反復：区間の中（B より前）から鳴らしているときだけ有効。外から再生したらそのまま進む
+      const looping = this.loopValid() && seg.pos < this.loop.b! - 1e-3;
+      const end = looping ? Math.min(horizon, this.loop.b!) : horizon;
+      while (this.nextIdx < this.notes.length && this.notes[this.nextIdx].time < end) {
+        const n = this.notes[this.nextIdx++];
+        if (n.time < seg.pos - 1e-4) continue;
+        const when = Math.max(now, toCtx(n.time));
+        // 反復の終わりで音を切る（次の頭と重ならないように）
+        const len = looping ? Math.min(n.dur, this.loop.b! - n.time) : n.dur;
+        this.playNote(this.tracks[n.track], n.midi, n.vel, when, Math.max(0.04, len / tf));
+      }
+      if (this.metronome) {
+        while (this.nextBeat < this.beatTimes.length && this.beatTimes[this.nextBeat] < end) {
+          const bi = this.nextBeat++;
+          const bt = this.beatTimes[bi];
+          if (bt < seg.pos - 1e-4) continue;
+          // 小節内の何拍目か
+          let d = bi;
+          while (d > 0 && !this.downbeats.has(this.beatTimes[d])) d--;
+          let e = bi + 1;
+          while (e < this.beatTimes.length && !this.downbeats.has(this.beatTimes[e])) e++;
+          this.click(Math.max(now, toCtx(bt)), this.downbeats.has(bt), bi - d, e - d);
+        }
+      }
+      if (looping && horizon >= this.loop.b!) {
+        // B に来たら A へ。戻る時刻を先に予約しておくので切れ目なく続く
+        let wrap = toCtx(this.loop.b!);
+        if (wrap < now) {
+          // 再生中に B を今より前に設定したとき
+          wrap = now + 0.02;
+          this.stopFuture(wrap);
+        }
+        this.segs.push({ ctx: wrap, pos: this.loop.a! });
+        this.nextIdx = this.noteIndexAt(this.loop.a!);
+        this.nextBeat = this.beatIndexAt(this.loop.a!);
+        continue;
+      }
+      break;
+    }
+    // 過ぎた区間を捨てる（今の区間は残す）
+    while (this.segs.length > 1 && this.segs[1].ctx <= now) this.segs.shift();
     this.active = this.active.filter((a) => a.end > now);
-    if (this.position >= this.duration + 0.3 && limit === Infinity) {
+    if (!(this.loopValid() && this.segs[0].pos < this.loop.b!) && this.position >= this.duration + 0.3) {
       this.pause();
       this.pos = 0;
       this.onEnd?.();
@@ -354,7 +430,7 @@ export class Player {
       const audible = m && !m.muted && (!anySolo || m.solo);
       if (!audible) return;
       const stop = inst.start({ note: midi, velocity: Math.round(vel * 127 * (m.volume / 0.8)), time: when, duration: dur });
-      this.active.push({ stop: (t?: number) => stop(t), end: when + dur + 1 });
+      this.active.push({ stop: (t?: number) => stop(t), end: when + dur + 1, start: when });
       return;
     }
     // 簡易シンセ
@@ -373,7 +449,7 @@ export class Player {
     osc.connect(filter).connect(g).connect(dest);
     osc.start(when);
     osc.stop(when + dur + 0.4);
-    this.active.push({ stop: (t?: number) => osc.stop(t), end: when + dur + 0.5 });
+    this.active.push({ stop: (t?: number) => osc.stop(t), end: when + dur + 0.5, start: when });
   }
 
   private drum(midi: number, vel: number, when: number, dest: AudioNode) {
@@ -391,6 +467,7 @@ export class Player {
     g.gain.value = 0.6 * vel;
     src.connect(f).connect(g).connect(dest);
     src.start(when);
+    this.active.push({ stop: (t?: number) => src.stop(t), end: when + len + 0.1, start: when });
   }
 
   private click(when: number, downbeat: boolean, beat = 0, beats = 4) {
@@ -410,19 +487,27 @@ export class Player {
       osc.connect(g).connect(ctx.destination);
       osc.start(when);
       osc.stop(when + 0.08);
+      if (!this.clickOnly) this.active.push({ stop: (t?: number) => osc.stop(t), end: when + 0.1, start: when });
     }
     if (this.onBeat) {
       const delay = Math.max(0, (when - ctx.currentTime) * 1000);
-      window.setTimeout(() => this.onBeat?.(beat, beats, strong), delay);
+      const id = window.setTimeout(() => {
+        this.beatTimers = this.beatTimers.filter((b) => b.id !== id);
+        this.onBeat?.(beat, beats, strong);
+      }, delay);
+      this.beatTimers.push({ id, when });
     }
   }
 
   /** 1音だけ鳴らす（編集時の確認用） */
-  async preview(midi: number, program: number) {
+  async preview(midi: number | number[], program: number, duration = 0.5) {
     const ctx = this.ensureCtx();
     if (ctx.state !== 'running') await ctx.resume();
     const inst = this.useSamples ? await this.getInstrument(ctx, program) : null;
-    if (inst) inst.start({ note: midi, velocity: 90, time: ctx.currentTime, duration: 0.5 });
-    else this.playNote({ name: '', program, percussion: false, part: 0, gain: this.master }, midi, 0.7, ctx.currentTime, 0.4);
+    const t = ctx.currentTime + 0.02;
+    for (const m of Array.isArray(midi) ? midi : [midi]) {
+      if (inst) inst.start({ note: m, velocity: 85, time: t, duration });
+      else this.playNote({ name: '', program, percussion: false, part: 0, gain: this.master }, m, 0.6, t, duration);
+    }
   }
 }

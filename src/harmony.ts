@@ -46,6 +46,26 @@ export function germanKeyName(k: KeyInfo): string {
   return k.minor ? `${n.toLowerCase()}-moll` : `${n}-Dur`;
 }
 
+export function englishKeyName(k: KeyInfo): string {
+  return `${englishName(k.tonic)} ${k.minor ? 'minor' : 'Major'}`;
+}
+
+/** 合奏の調（実音）を、その楽器の楽譜（記譜音）ではどの調で書かれるかに直す */
+export function writtenKey(k: KeyInfo, info: PartInfo): KeyInfo {
+  const [dia, chrom] = concertShift(info);
+  return { tonic: transpose(k.tonic, -dia, -chrom), minor: k.minor, fifths: k.fifths - fifthsShift(chrom) };
+}
+
+/** その小節の調（調号の区切りでの調と、その辺りで聞こえる調） */
+export function keyAt(data: ScoreHarmonyData, mi: number): { key: KeyInfo; local?: KeyInfo; section?: KeySection; sections: KeySection[] } {
+  const sections = keySections(data);
+  const section = sections.find((s) => mi >= s.start && mi <= s.end) || sections[0];
+  const key = section?.key || keyFromFifths(data.sig[mi] ?? 0, false);
+  const loc = localKey(data, mi);
+  const local = loc && germanKeyName(loc) !== germanKeyName(key) ? loc : undefined;
+  return { key, local, section, sections };
+}
+
 export function japaneseKeyName(k: KeyInfo): string {
   const a = k.tonic.alter;
   return (a > 0 ? '嬰'.repeat(a) : a < 0 ? '変'.repeat(-a) : '') + IROHA[k.tonic.step] + (k.minor ? '短調' : '長調');
