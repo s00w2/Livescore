@@ -56,6 +56,10 @@
       <button data-act="print" data-icon="printer"><span>印刷・PDF 保存<small>表示中のパート</small></span></button>
       <button data-act="print-all-parts" data-icon="printer"><span>全パート譜を印刷</span></button>
       <hr />
+      <button data-act="export-one" data-icon="share"><span>この曲を書き出す<small>別の端末へ移す（原本・設定ごと）</small></span></button>
+      <button data-act="export-all" data-icon="share"><span>ライブラリをまとめて書き出す<small>全曲を1つのファイルに</small></span></button>
+      <button data-act="import" data-icon="upload"><span>書き出したデータを読み込む<small>.fumenlive ファイル</small></span></button>
+      <hr />
       <button data-act="settings" data-icon="settings"><span>設定</span></button>
       <button data-act="help" data-icon="help"><span>使い方</span></button>
     </div>
@@ -70,6 +74,10 @@
         <div class="lib-actions">
           <button data-act="open" data-icon="folder"><span>ファイル</span></button>
           <button data-act="omr" data-icon="scan"><span>PDF読取</span></button>
+        </div>
+        <div class="lib-actions sub">
+          <button data-act="export-all" data-icon="share"><span>まとめて書き出す</span></button>
+          <button data-act="import" data-icon="upload"><span>読み込む</span></button>
         </div>
         <ul id="lib-list"></ul>
       </aside>
@@ -101,6 +109,8 @@
           <button id="mp-a" title="この小節から繰り返す">⟲ ここから</button>
           <button id="mp-b" title="この小節まで繰り返す">ここまで ⟳</button>
           <button id="mp-loop-off" hidden>反復を解除</button>
+          <button id="mp-mark" title="この小節をセーブポイントに保存" data-icon="bookmark"><span>保存</span></button>
+          <button id="mp-jump" title="この小節の後に別の小節へ跳ぶ" data-icon="jump"><span>ここから跳ぶ</span></button>
           <button id="mp-close" aria-label="閉じる" data-icon="x"></button>
         </div>
         <div id="jump-pop" class="jpop" hidden>
@@ -116,6 +126,18 @@
             <button type="submit" class="primary">へ移動</button>
           </form>
           <div id="jp-marks-wrap"><div class="jp-sub">練習番号</div><div id="jp-marks" class="jp-marks"></div></div>
+          <div class="jp-sub">セーブポイント</div>
+          <div id="jp-saves" class="jp-saves"></div>
+          <button id="jp-save-here" class="jp-add" data-icon="bookmark"><span>今の小節を保存</span></button>
+          <div class="jp-sub">ジャンプ<span class="jp-hint">再生中、この小節の後で自動的に跳びます</span></div>
+          <div id="jp-jumps" class="jp-jumps"></div>
+          <form id="jp-jump-form" class="jp-row jp-jump-form">
+            <input id="jj-from" type="number" inputmode="numeric" min="0" placeholder="小節" aria-label="何小節の後で" />
+            <span>小節の後 →</span>
+            <input id="jj-to" type="number" inputmode="numeric" min="0" placeholder="小節" aria-label="何小節へ" />
+            <span>小節へ</span>
+            <button type="submit" class="primary" aria-label="ジャンプを追加" data-icon="plus"></button>
+          </form>
         </div>
         <div id="empty" class="empty">
           <div class="home">
@@ -266,6 +288,7 @@
       <button id="btn-rewind" class="ibtn" title="先頭へ (Home)" aria-label="先頭へ" data-icon="rewind"></button>
       <button id="btn-play" class="play" title="再生 / 一時停止 (Space)" aria-label="再生" data-icon="play"></button>
       <button id="btn-stop" class="ibtn hide-phone" title="停止" aria-label="停止" data-icon="stop"></button>
+      <button id="btn-tapplay" class="ibtn" title="タップで自動演奏：オンにすると、楽譜をタップした小節からすぐ再生します" aria-label="タップで自動演奏" aria-pressed="false" data-icon="tap"></button>
       <span id="time" class="time">0:00</span>
       <button id="btn-tempo" class="tempo-chip" title="テンポ・メトロノームの設定">
         <span id="tempo-label">♩=120</span><small id="tempo-pct">100%</small>
@@ -378,8 +401,9 @@
     </div>
 
     <div id="status" hidden></div>
-    <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mei,.abc,.krn" hidden />
+    <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mei,.abc,.krn,.fumenlive" hidden />
     <input id="omr-input" type="file" accept="application/pdf,image/*" multiple hidden />
+    <input id="import-input" type="file" accept=".fumenlive,.json,application/json" multiple hidden />
 
     <dialog id="dlg-omr">
       <form method="dialog">
@@ -454,7 +478,11 @@
           <li><b>読み取りチェック</b>：PDF・画像から読み取ると、拍の数が合わない小節・1パートだけ違う調号や拍子・楽器の音域外の音・読み取り結果が食い違った小節を自動で探して「チェック」タブ（⚠）に一覧表示します。確実に直せるものは自動で直します。タップで原本と並べて確認できます。</li>
           <li><b>ページ・再生位置</b>：画面の左右の端をタップ、左右にスワイプ、または下の ‹ › でページ送り。ページ番号をタップするとページ・小節番号・練習番号へ移動できます。楽譜の小節をタップすると「▶ ここから再生」「⟲ ここから／ここまで ⟳（反復練習）」が出ます。小節をダブルタップするとすぐにその小節から再生します（再生中はタップした小節へジャンプ）。Bluetooth のページめくりペダル（→ / PageDown キー）も使えます。</li>
           <li><b>編集</b>：✎ を押して音符を選び、パネルやキーボードで修正。OMRの誤りはここで直します。⇆ で原本と見比べられます。</li>
+          <li><b>タップで自動演奏</b>：下の手のマークをオンにすると、楽譜をタップした小節からすぐ再生します（オフのときはタップで小節のメニュー）。</li>
+          <li><b>セーブポイント</b>：小節をタップして「保存」（またはページ番号をタップ →「今の小節を保存」）。名前を付けた小節に、ページ番号のメニューからすぐ移動できます。</li>
+          <li><b>ジャンプ</b>：小節をタップして「ここから跳ぶ」、またはページ番号のメニューで「12 小節の後 → 30 小節へ」のように設定すると、再生中にその小節の後で自動的に跳びます（D.S.・Coda やカットの練習に）。チェックを外すと一時的に止められます。</li>
           <li><b>保存</b>：楽譜はこの端末のブラウザに自動保存されます（☰ ライブラリ）。</li>
+          <li><b>別の端末へ移す</b>：メニュー「この曲を書き出す」または「ライブラリをまとめて書き出す」で .fumenlive ファイルを作り（スマホ・iPad では AirDrop などで送れます）、別の端末でメニュー「書き出したデータを読み込む」（またはファイルをドロップ）。原本の画像・パートや移調の設定・セーブポイント・ジャンプもいっしょに移ります。同じ曲は新しい方が残ります。</li>
         </ul>
         <div class="dlg-actions"><button value="ok" class="primary">閉じる</button></div>
       </form>

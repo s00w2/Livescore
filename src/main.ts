@@ -13,6 +13,7 @@ import { germanName } from './notenames';
 import { checkScore, fixIssue, autoFix, type Issue } from './check';
 import { respellNotes, type RespellMode } from './respell';
 import { icon, hydrateIcons } from './icons';
+import { exportScores, importScores, deliverFile } from './transfer';
 import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
@@ -77,6 +78,7 @@ interface Settings {
   checkMinor: boolean;
   respell: RespellMode;
   keyBadge: boolean;
+  tapPlay: boolean;
 }
 const settings: Settings = {
   samples: true,
@@ -103,6 +105,7 @@ const settings: Settings = {
   checkMinor: false,
   respell: 'off',
   keyBadge: false,
+  tapPlay: false,
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
@@ -329,6 +332,7 @@ function preparePlayback() {
   });
   midiDirty = false;
   updateTempoLabel();
+  applyJumps();
 }
 
 function measureBeats(count: number): number[] {
@@ -408,6 +412,7 @@ async function openRecord(r: ScoreRecord) {
   document.title = r.title + ' – FumenLive';
   $('#btn-compare').hidden = !(r.sources && r.sources.length);
   if (!(r.sources && r.sources.length)) $('#compare').hidden = true;
+  player.setJumps([]);
   refresh(false);
   renderCompareImages();
   void renderLibrary();
@@ -423,6 +428,10 @@ async function createRecord(title: string, format: 'musicxml' | 'other', data: s
 
 async function openFile(file: File) {
   const lower = file.name.toLowerCase();
+  if (lower.endsWith('.fumenlive')) {
+    await importTransfer([file]);
+    return;
+  }
   if (lower.endsWith('.pdf') || file.type.startsWith('image/')) {
     await runOmr([file]);
     return;
@@ -1170,7 +1179,8 @@ function onScoreTap(x: number, y: number, noteEl: Element | null | undefined) {
     return;
   }
   seekMs(start);
-  if (dbl) {
+  if (dbl || settings.tapPlay) {
+    // ダブルタップ、または「タップで自動演奏」がオンなら、すぐその小節から再生
     $('#measure-pop').hidden = true;
     void togglePlay();
     return;
@@ -1228,22 +1238,88 @@ function setLoopFromPop(which: 'a' | 'b') {
   $('#measure-pop').hidden = true;
 }
 
-/** 小節番号へ移動（全パートのうち最初に始まる音の位置） */
-function goToMeasure(num: string): boolean {
-  if (!fullDoc) return false;
+/** 1つ目のパートの小節の並び */
+function firstPartMeasures(): Element[] {
+  const part = fullDoc && kids(fullDoc.documentElement, 'part')[0];
+  return part ? kids(part, 'measure') : [];
+}
+
+/** 小節番号 → 何番目の小節か（見つからなければ -1） */
+function measureIndexOf(num: string): number {
+  return firstPartMeasures().findIndex((x) => x.getAttribute('number') === String(num).trim());
+}
+
+/** idx 番目の小節の始まりの時刻（ミリ秒）。わからなければ -1 */
+function measureIndexStartMs(idx: number): number {
+  if (!fullDoc || idx < 0) return -1;
+  preparePlayback();
+  if (idx === 0) return 0;
+  const first = firstPartMeasures();
+  if (idx >= first.length) return player.duration * 1000;
+  // 小節そのものの時刻（休符だけの小節も取れる）。見つからない要素は 0 になるので 0 は信用しない
+  const mid = first[idx].getAttribute('id');
+  if (mid) {
+    try {
+      const t = midiTk.getTimeForElement(mid) as number;
+      if (typeof t === 'number' && t > 0 && !isNaN(t)) return t;
+    } catch {
+      /* noop */
+    }
+  }
+  // だめなら全パートの音符から（休符は再生データ上で別の要素になることがある）
   let t = Infinity;
   for (const part of kids(fullDoc.documentElement, 'part')) {
-    const ms = kids(part, 'measure');
-    const idx = ms.findIndex((x) => x.getAttribute('number') === num);
-    if (idx < 0) continue;
-    // 休符（全休符は再生データ上で別の要素になる）ではなく音符で調べる
-    const n = ms[idx].querySelector('note[id]:has(pitch), note[id]:has(unpitched)');
+    const m = kids(part, 'measure')[idx];
+    const n = m?.querySelector('note[id]:has(pitch), note[id]:has(unpitched)');
     if (!n) continue;
     const x = timeOf(n.getAttribute('id')!);
-    if (x < 0 || (x === 0 && idx > 0)) continue;
-    if (x < t) t = x;
+    if (x > 0 && x < t) t = x;
   }
-  if (t === Infinity) return false;
+  return t === Infinity ? -1 : t;
+}
+
+/** 小節番号の始まり・終わりの時刻（ミリ秒） */
+function measureSpanMs(num: string): { start: number; end: number } | undefined {
+  const idx = measureIndexOf(num);
+  if (idx < 0) return undefined;
+  const start = measureIndexStartMs(idx);
+  if (start < 0) return undefined;
+  let end = -1;
+  // 次の小節の頭（取れなければ、その先の小節や曲の終わり）
+  for (let k = idx + 1; k <= firstPartMeasures().length && end <= start; k++) end = measureIndexStartMs(k);
+  if (end <= start) end = player.duration * 1000;
+  return { start, end };
+}
+
+/** 再生位置の小節番号 */
+function measureNumAt(ms: number): string {
+  if (!fullDoc) return '';
+  preparePlayback();
+  try {
+    const id = (midiTk.getElementsAtTime(Math.round(ms) + 1) as { measure?: string }).measure;
+    if (id) {
+      const m = fullDoc.querySelector(`measure[id="${CSS.escape(id)}"]`);
+      if (m?.getAttribute('number')) return m.getAttribute('number')!;
+    }
+  } catch {
+    /* noop */
+  }
+  // 時刻から探す
+  const ms0 = firstPartMeasures();
+  let best = '';
+  for (let i = 0; i < ms0.length; i++) {
+    const t = measureIndexStartMs(i);
+    if (t >= 0 && t <= ms + 1) best = ms0[i].getAttribute('number') || String(i + 1);
+    else if (t > ms + 1) break;
+  }
+  return best;
+}
+
+/** 小節番号へ移動 */
+function goToMeasure(num: string): boolean {
+  if (!fullDoc) return false;
+  const t = measureIndexStartMs(measureIndexOf(num));
+  if (t < 0) return false;
   try {
     const els = view.tk.getElementsAtTime(Math.round(t) + 1) as { page?: number };
     if (els.page && els.page > 0) view.goToPage(els.page);
@@ -1300,7 +1376,152 @@ function openJump() {
     };
     box.appendChild(b);
   }
+  renderSavePoints();
   pop.hidden = false;
+}
+
+// ---------- セーブポイント・ジャンプ ----------
+
+/** 曲に保存したジャンプを再生に反映する */
+function applyJumps() {
+  const list: { from: number; to: number }[] = [];
+  for (const j of rec?.jumps || []) {
+    if (!j.on) continue;
+    const a = measureSpanMs(j.from);
+    const b = measureSpanMs(j.to);
+    if (a && b) list.push({ from: a.end / 1000, to: b.start / 1000 });
+  }
+  player.setJumps(list);
+}
+
+function addSavePoint(measure: string) {
+  if (!rec || !measure) return;
+  if (measureIndexOf(measure) < 0) {
+    status(`${measure}小節が見つかりません`, { error: true });
+    return;
+  }
+  const name = window.prompt(`${measure}小節のセーブポイントの名前`, `${measure}小節`);
+  if (name === null) return;
+  rec.marks = [...(rec.marks || []), { name: name.trim() || `${measure}小節`, measure }];
+  rec.marks.sort((a, b) => measureIndexOf(a.measure) - measureIndexOf(b.measure));
+  scheduleSave();
+  renderSavePoints();
+  status(`「${name.trim() || measure + '小節'}」を保存しました（ページ番号をタップして呼び出せます）`);
+}
+
+function addJump(from: string, to: string): boolean {
+  if (!rec) return false;
+  from = from.trim();
+  to = to.trim();
+  if (!from || !to) return false;
+  for (const n of [from, to]) {
+    if (measureIndexOf(n) < 0) {
+      status(`${n}小節が見つかりません`, { error: true });
+      return false;
+    }
+  }
+  if (measureIndexOf(to) === measureIndexOf(from) + 1) {
+    status('すぐ次の小節へのジャンプは要りません', { error: true });
+    return false;
+  }
+  rec.jumps = [...(rec.jumps || []).filter((j) => j.from !== from), { from, to, on: true }];
+  rec.jumps.sort((a, b) => measureIndexOf(a.from) - measureIndexOf(b.from));
+  scheduleSave();
+  applyJumps();
+  renderSavePoints();
+  status(`${from}小節の後で${to}小節へ跳びます`);
+  return true;
+}
+
+function renderSavePoints() {
+  const saves = $('#jp-saves');
+  saves.innerHTML = '';
+  if (!rec?.marks?.length) saves.innerHTML = '<p class="jp-empty">小節をタップして「保存」で、よく練習する所をすぐ呼び出せます</p>';
+  rec?.marks?.forEach((mk, i) => {
+    const row = document.createElement('div');
+    row.className = 'jp-save';
+    row.innerHTML = `<button class="go">${icon('bookmark')}<span>${esc(mk.name)}</span><small>${esc(mk.measure)}小節</small></button><button class="del" aria-label="削除">${icon('x')}</button>`;
+    (row.querySelector('.go') as HTMLButtonElement).onclick = () => {
+      if (goToMeasure(mk.measure)) $('#jump-pop').hidden = true;
+      else status(`${mk.measure}小節が見つかりません`, { error: true });
+    };
+    (row.querySelector('.del') as HTMLButtonElement).onclick = () => {
+      rec!.marks!.splice(i, 1);
+      scheduleSave();
+      renderSavePoints();
+    };
+    saves.appendChild(row);
+  });
+  const jumps = $('#jp-jumps');
+  jumps.innerHTML = '';
+  rec?.jumps?.forEach((j, i) => {
+    const row = document.createElement('div');
+    row.className = 'jp-jump' + (j.on ? '' : ' off');
+    row.innerHTML = `<input type="checkbox" ${j.on ? 'checked' : ''} aria-label="このジャンプを使う" /><span class="jj-text"><b>${esc(j.from)}</b>小節の後 → <b>${esc(j.to)}</b>小節へ</span><button class="del" aria-label="削除">${icon('x')}</button>`;
+    (row.querySelector('input') as HTMLInputElement).onchange = (e) => {
+      j.on = (e.target as HTMLInputElement).checked;
+      row.classList.toggle('off', !j.on);
+      scheduleSave();
+      applyJumps();
+    };
+    (row.querySelector('.del') as HTMLButtonElement).onclick = () => {
+      rec!.jumps!.splice(i, 1);
+      scheduleSave();
+      applyJumps();
+      renderSavePoints();
+    };
+    jumps.appendChild(row);
+  });
+}
+
+// ---------- 書き出し・読み込み（別の端末へ） ----------
+
+async function exportForTransfer(all: boolean) {
+  if (!all && !rec) {
+    status('楽譜を開いてから書き出してください', { error: true });
+    return;
+  }
+  try {
+    status('書き出し中…', { sticky: true });
+    if (rec) await saveNow();
+    const file = await exportScores(all ? undefined : [rec!.id]);
+    const how = await deliverFile(file);
+    status(how === 'shared' ? '書き出しました' : `「${file.name}」を保存しました。別の端末でメニューの「書き出したデータを読み込む」から開けます`);
+  } catch (e) {
+    status('書き出せませんでした: ' + (e as Error).message, { error: true });
+  }
+}
+
+async function importTransfer(files: File[]) {
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+  let lastId = '';
+  try {
+    status('読み込み中…', { sticky: true });
+    for (const f of files) {
+      const r = await importScores(f);
+      added += r.added;
+      updated += r.updated;
+      skipped += r.skipped;
+      if (r.ids.length) lastId = r.ids[r.ids.length - 1];
+    }
+  } catch (e) {
+    status('読み込めませんでした: ' + (e as Error).message, { error: true });
+    return;
+  }
+  const msg = [added && `${added}曲を追加しました`, updated && `${updated}曲を新しい版に更新しました`, skipped && `${skipped}曲はこの端末の方が新しい（または同じ）ので そのままにしました`].filter(Boolean);
+  status(msg.length ? msg.join('。') : '読み込む曲がありませんでした');
+  void renderLibrary();
+  void renderHome();
+  // 1曲だけなら、そのまま開く
+  if (added + updated === 1 && lastId) {
+    const r = await getScore(lastId);
+    if (r) await openRecord(r);
+  } else if (rec && lastId) {
+    const r = await getScore(rec.id);
+    if (r && r.updatedAt > rec.updatedAt) await openRecord(r);
+  }
 }
 
 // ---------- 原本との比較 ----------
@@ -1524,6 +1745,15 @@ async function menuAction(act: string) {
       download(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), safeName(rec.title) + '.mid', 'audio/midi');
       break;
     }
+    case 'export-one':
+      await exportForTransfer(false);
+      break;
+    case 'export-all':
+      await exportForTransfer(true);
+      break;
+    case 'import':
+      $<HTMLInputElement>('#import-input').click();
+      break;
     case 'export-mei':
       if (!rec) return;
       download(view.tk.getMEI({}), safeName(rec.title) + '.mei', 'application/xml');
@@ -1609,6 +1839,11 @@ function bindUi() {
     const f = (e.target as HTMLInputElement).files?.[0];
     (e.target as HTMLInputElement).value = '';
     if (f) await openFile(f);
+  };
+  $<HTMLInputElement>('#import-input').onchange = async (e) => {
+    const fs = Array.from((e.target as HTMLInputElement).files || []);
+    (e.target as HTMLInputElement).value = '';
+    if (fs.length) await importTransfer(fs);
   };
   $<HTMLInputElement>('#omr-input').onchange = async (e) => {
     const fs = Array.from((e.target as HTMLInputElement).files || []);
@@ -1971,6 +2206,46 @@ function bindUi() {
     status('反復を解除しました');
   };
   $('#mp-close').onclick = () => ($('#measure-pop').hidden = true);
+  $('#mp-mark').onclick = () => {
+    $('#measure-pop').hidden = true;
+    const n = popMeasure?.label.replace('小節', '');
+    if (n) addSavePoint(n);
+  };
+  $('#mp-jump').onclick = () => {
+    const n = popMeasure?.label.replace('小節', '') || '';
+    $('#measure-pop').hidden = true;
+    if ($('#jump-pop').hidden) openJump();
+    $<HTMLInputElement>('#jj-from').value = n;
+    const to = $<HTMLInputElement>('#jj-to');
+    to.value = '';
+    to.focus();
+    $('#jp-jump-form').scrollIntoView({ block: 'nearest' });
+    status(`${n}小節の後で、どの小節へ跳ぶか入れてください`);
+  };
+  $('#jp-save-here').onclick = () => {
+    const n = measureNumAt(player.position * 1000);
+    if (n) addSavePoint(n);
+  };
+  $('#jp-jump-form').onsubmit = (e) => {
+    e.preventDefault();
+    if (addJump($<HTMLInputElement>('#jj-from').value, $<HTMLInputElement>('#jj-to').value)) {
+      $<HTMLInputElement>('#jj-from').value = '';
+      $<HTMLInputElement>('#jj-to').value = '';
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
+  };
+  const tapBtn = $('#btn-tapplay');
+  const syncTap = () => {
+    tapBtn.classList.toggle('active', settings.tapPlay);
+    tapBtn.setAttribute('aria-pressed', String(settings.tapPlay));
+  };
+  syncTap();
+  tapBtn.onclick = () => {
+    settings.tapPlay = !settings.tapPlay;
+    saveSettings();
+    syncTap();
+    status(settings.tapPlay ? 'タップで自動演奏：オン（楽譜をタップした小節からすぐ再生します）' : 'タップで自動演奏：オフ（タップで小節のメニューを出します）');
+  };
   $('#jp-close').onclick = () => ($('#jump-pop').hidden = true);
   const jpPage = $<HTMLInputElement>('#jp-page');
   jpPage.oninput = () => ($('#jp-page-label').textContent = `${jpPage.value} / ${view.pageCount} ページ`);

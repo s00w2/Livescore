@@ -37,6 +37,9 @@ export class Player {
   tempoFactor = 1;
   playing = false;
   loop: { a?: number; b?: number } = {};
+  /** ジャンプ（楽譜上の秒）：from まで来たら to へ。1回の再生で1度だけ */
+  private jumps: { from: number; to: number }[] = [];
+  private usedJumps = new Set<number>();
   metronome = false;
   metronomeVolume = 0.8; // 0..1
   accent = true; // 小節の頭を強く
@@ -212,6 +215,7 @@ export class Player {
     let startCtx = ctx.currentTime + 0.06;
     if (opts.countIn) startCtx = this.scheduleCountIn(startCtx, this.pos);
     this.segs = [{ ctx: startCtx, pos: this.pos }];
+    this.usedJumps.clear();
     this.nextIdx = this.noteIndexAt(this.pos);
     this.nextBeat = this.beatIndexAt(this.pos);
     this.playing = true;
@@ -242,19 +246,29 @@ export class Player {
   /** テンポ（元のテンポに対する倍率）を変える。再生中も止めずに切り替える */
   setTempoFactor(f: number) {
     if (f === this.tempoFactor) return;
-    if (this.playing && this.ctx && !this.countingIn) {
-      // まだ鳴っていない先読み分を取り消して、今の位置から新しいテンポで組み直す
-      const now = this.ctx.currentTime;
-      const pos = this.position;
-      this.stopFuture(now + 0.01);
-      this.tempoFactor = f;
-      this.segs = [{ ctx: now + 0.01, pos }];
-      this.nextIdx = this.noteIndexAt(pos + 1e-4);
-      this.nextBeat = this.beatIndexAt(pos + 1e-4);
-      this.schedule();
-      return;
-    }
     this.tempoFactor = f;
+    this.reanchor();
+  }
+
+  /** ジャンプを設定する（再生中でも次から反映） */
+  setJumps(j: { from: number; to: number }[]) {
+    const same = j.length === this.jumps.length && j.every((x, i) => x.from === this.jumps[i].from && x.to === this.jumps[i].to);
+    if (same) return;
+    this.jumps = j.filter((x) => x.from > 0 && Math.abs(x.from - x.to) > 0.01);
+    this.usedJumps.clear();
+    this.reanchor();
+  }
+
+  /** 再生中なら、まだ鳴っていない先読み分を取り消して今の位置から組み直す */
+  reanchor() {
+    if (!(this.playing && this.ctx && !this.countingIn)) return;
+    const now = this.ctx.currentTime;
+    const pos = this.position;
+    this.stopFuture(now + 0.01);
+    this.segs = [{ ctx: now + 0.01, pos }];
+    this.nextIdx = this.noteIndexAt(pos + 1e-4);
+    this.nextBeat = this.beatIndexAt(pos + 1e-4);
+    this.schedule();
   }
 
   /** 再生開始位置の小節の拍数と1拍の長さ（楽譜上の秒） */
@@ -368,13 +382,25 @@ export class Player {
       const horizon = seg.pos + (horizonCtx - seg.ctx) * tf;
       // 反復：区間の中（B より前）から鳴らしているときだけ有効。外から再生したらそのまま進む
       const looping = this.loopValid() && seg.pos < this.loop.b! - 1e-3;
-      const end = looping ? Math.min(horizon, this.loop.b!) : horizon;
+      // 次に来る切れ目（反復の終わり B か、ジャンプの位置）
+      let bound = looping ? this.loop.b! : Infinity;
+      let target = this.loop.a ?? 0;
+      let jumpIdx = -1;
+      this.jumps.forEach((j, i) => {
+        if (!this.usedJumps.has(i) && j.from > seg.pos + 1e-3 && j.from < bound) {
+          bound = j.from;
+          target = j.to;
+          jumpIdx = i;
+        }
+      });
+      const cut = bound !== Infinity;
+      const end = Math.min(horizon, bound);
       while (this.nextIdx < this.notes.length && this.notes[this.nextIdx].time < end) {
         const n = this.notes[this.nextIdx++];
         if (n.time < seg.pos - 1e-4) continue;
         const when = Math.max(now, toCtx(n.time));
         // 反復の終わりで音を切る（次の頭と重ならないように）
-        const len = looping ? Math.min(n.dur, this.loop.b! - n.time) : n.dur;
+        const len = cut ? Math.min(n.dur, bound - n.time) : n.dur;
         this.playNote(this.tracks[n.track], n.midi, n.vel, when, Math.max(0.04, len / tf));
       }
       if (this.metronome) {
@@ -390,17 +416,20 @@ export class Player {
           this.click(Math.max(now, toCtx(bt)), this.downbeats.has(bt), bi - d, e - d);
         }
       }
-      if (looping && horizon >= this.loop.b!) {
-        // B に来たら A へ。戻る時刻を先に予約しておくので切れ目なく続く
-        let wrap = toCtx(this.loop.b!);
+      if (cut && horizon >= bound) {
+        // B に来たら A へ（ジャンプなら跳び先へ）。戻る時刻を先に予約しておくので切れ目なく続く
+        let wrap = toCtx(bound);
         if (wrap < now) {
           // 再生中に B を今より前に設定したとき
           wrap = now + 0.02;
           this.stopFuture(wrap);
         }
-        this.segs.push({ ctx: wrap, pos: this.loop.a! });
-        this.nextIdx = this.noteIndexAt(this.loop.a!);
-        this.nextBeat = this.beatIndexAt(this.loop.a!);
+        // 反復で頭に戻ったら、ジャンプはまた1度ずつ使える
+        if (jumpIdx >= 0) this.usedJumps.add(jumpIdx);
+        else this.usedJumps.clear();
+        this.segs.push({ ctx: wrap, pos: target });
+        this.nextIdx = this.noteIndexAt(target);
+        this.nextBeat = this.beatIndexAt(target);
         continue;
       }
       break;
