@@ -86,6 +86,8 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
+/* ホーム画面のアプリでは画面の高さぴったりにする（下に余白ができないように） */
+@supports (height: 100dvh) { body { height: 100dvh; } }
 body { display: flex; flex-direction: column; background: var(--bg-grad), var(--bg); }
 button, select, input { font: inherit; color: inherit; letter-spacing: inherit; }
 ::selection { background: var(--accent-soft); }
@@ -202,8 +204,12 @@ input[type='checkbox'] { accent-color: var(--accent); width: 18px; height: 18px;
   display: flex;
   flex-direction: column;
   min-width: 290px;
-  max-height: 80vh;
-  overflow: auto;
+  /* 画面からはみ出さない（はみ出す分はメニューの中でスクロール） */
+  max-height: calc(100vh - var(--bar-h) - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  max-height: calc(100dvh - var(--bar-h) - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   transform-origin: top right;
   animation: pop-in 0.22s var(--spring);
 }
@@ -706,6 +712,7 @@ body.is-playing #btn-play.play { animation: glow 2.2s ease-in-out infinite; }
   padding: 12px 18px 18px;
   width: min(390px, calc(100vw - 16px));
   max-height: calc(100vh - 150px);
+  max-height: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow: auto;
   overscroll-behavior: contain;
   animation: pop-in 0.22s var(--spring);
@@ -885,6 +892,11 @@ body.focus #toolbar, body.focus #transport { display: none; }
   }
   .sheet::before { content: ''; display: block; width: 40px; height: 5px; border-radius: 3px; background: var(--line-strong); margin: 0 auto 8px; }
   .popup { left: 8px; right: 8px; top: auto; bottom: calc(80px + env(safe-area-inset-bottom)); min-width: 0; transform-origin: bottom center; }
+  .popup {
+    max-height: calc(100vh - 96px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 96px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .popup button { min-height: 40px; padding: 7px 12px; }
   #status { bottom: auto; top: calc(var(--bar-h) + 8px + env(safe-area-inset-top)); }
   .hcard { left: 0; right: 0; bottom: 0; width: 100%; border-radius: 26px 26px 0 0; max-height: 50vh; padding-bottom: max(16px, env(safe-area-inset-bottom)); background: var(--surface-solid); }
   .h-table { font-size: 12px; }
