@@ -9,13 +9,18 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-title" content="FumenLive" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="application-name" content="FumenLive" />
+    <meta name="format-detection" content="telephone=no" />
     <title>FumenLive</title>
   </head>
   <body>
     <header id="toolbar">
       <div class="group">
         <button id="btn-library" class="ibtn" title="ライブラリ" aria-label="ライブラリ" data-icon="library"></button>
+        <button id="btn-jobs" class="jobs-chip" hidden title="読み取り中の楽譜"><span class="spin" aria-hidden="true"></span><span data-icon="scan"></span><b id="jobs-count">0</b></button>
         <span class="brand-dot" aria-hidden="true"></span>
         <input id="title" class="title" value="FumenLive" spellcheck="false" title="曲名（クリックで編集）" />
       </div>
@@ -60,6 +65,7 @@
       <button data-act="export-all" data-icon="share"><span>ライブラリをまとめて書き出す<small>全曲を1つのファイルに</small></span></button>
       <button data-act="import" data-icon="upload"><span>書き出したデータを読み込む<small>.fumenlive ファイル</small></span></button>
       <hr />
+      <button data-act="install" class="install-item" data-icon="phone"><span>ホーム画面に追加<small>アプリとして全画面で使う</small></span></button>
       <button data-act="settings" data-icon="settings"><span>設定</span></button>
       <button data-act="help" data-icon="help"><span>使い方</span></button>
     </div>
@@ -103,6 +109,12 @@
         </div>
         <button id="key-chip" class="key-chip" hidden title="タップで各楽器の調"></button>
         <div id="key-pop" class="jpop key-pop" hidden></div>
+        <div id="jobs-pop" class="jpop jobs-pop" hidden>
+          <div class="sheet-head"><strong>読み取り（OMR）</strong><button id="jobs-close" aria-label="閉じる" data-icon="x"></button></div>
+          <p class="jobs-note">読み取りは裏で順番に進みます。そのあいだも、ほかの楽譜を見たり再生したりできます。アプリを閉じても、次に開いたときに続きから再開します。</p>
+          <div id="jobs-list"></div>
+          <button id="jobs-add" class="jp-add" data-icon="plus"><span>PDF・画像を追加（何曲でも）</span></button>
+        </div>
         <div id="measure-pop" class="mpop" hidden>
           <span id="mp-label"></span>
           <button id="mp-play" class="primary" data-icon="play"><span>ここから再生</span></button>
@@ -145,6 +157,12 @@
               <div class="logo" aria-hidden="true"><svg viewBox="0 0 48 48"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c6cff"/><stop offset="1" stop-color="#e0559b"/></linearGradient></defs><rect width="48" height="48" rx="14" fill="url(#lg)"/><path d="M19 33V15l14-3v18" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15.5" cy="33" r="4" fill="#fff"/><circle cx="29.5" cy="30" r="4" fill="#fff"/></svg></div>
               <h1>FumenLive</h1>
               <p>吹奏楽のための、ライブな楽譜。<br class="phone-br" />パート譜・移調・再生・練習を、ひとつに。</p>
+            </div>
+            <div id="install-hint" class="install-hint" hidden>
+              <span class="hic" data-icon="phone"></span>
+              <span><b>ホーム画面に追加</b>すると、全画面のアプリとして使えます</span>
+              <button id="install-hint-how" class="primary">方法</button>
+              <button id="install-hint-x" aria-label="閉じる" data-icon="x"></button>
             </div>
             <div class="home-actions">
               <button data-act="open" class="hcard-btn"><span class="hic c1" data-icon="folder"></span><b>楽譜ファイルを開く</b><small>MusicXML / MXL / MEI</small></button>
@@ -397,17 +415,39 @@
     </div>
 
     <div id="status" hidden></div>
-    <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mei,.abc,.krn,.fumenlive" hidden />
+    <input id="file-input" type="file" accept=".musicxml,.xml,.mxl,.mei,.abc,.krn,.fumenlive,application/pdf,image/*" multiple hidden />
     <input id="omr-input" type="file" accept="application/pdf,image/*" multiple hidden />
     <input id="import-input" type="file" accept=".fumenlive,.json,application/json" multiple hidden />
 
-    <dialog id="dlg-omr">
+    <dialog id="dlg-install">
       <form method="dialog">
-        <h3>PDF・画像から楽譜を読み取る（OMR）</h3>
-        <div id="omr-pages" class="omr-pages"></div>
-        <div id="omr-log" class="omr-log"></div>
+        <h3>ホーム画面に追加（アプリとして使う）</h3>
+        <p class="note">ホーム画面のアイコンから、ブラウザのバーのない全画面のアプリとして開けます。楽譜はこれまでどおり端末に保存され、一度開いた後はオフラインでも使えます。</p>
+        <div id="inst-prompt" hidden>
+          <button type="button" id="inst-go" class="primary wide" data-icon="download"><span>インストールする</span></button>
+        </div>
+        <div id="inst-ios" class="inst-steps" hidden>
+          <ol>
+            <li>Safari の <b>共有ボタン</b> <span class="share-ic" aria-hidden="true"></span>（iPhone は画面の下、iPad は右上）をタップ</li>
+            <li>下へスクロールして <b>「ホーム画面に追加」</b> をタップ</li>
+            <li>右上の <b>「追加」</b> をタップ</li>
+          </ol>
+        </div>
+        <div id="inst-other" class="inst-steps" hidden>
+          <p>ブラウザのメニュー（︙ や …）から <b>「ホーム画面に追加」</b> または <b>「アプリをインストール」</b> を選んでください。</p>
+        </div>
+        <div id="inst-done" class="inst-steps" hidden>
+          <p><b>アプリとして開いています。</b>ホーム画面のアイコンからいつでも起動できます。</p>
+        </div>
+        <h4>部活・学校でまとめて配る（Web Clip）</h4>
+        <p class="note">iPhone・iPad 用の構成プロファイル（.mobileconfig）です。AirDrop・メール・MDM で配って、設定アプリからインストールすると、ホーム画面に FumenLive が全画面のアプリとして追加されます。</p>
+        <label class="check"><input type="checkbox" id="inst-omr" /> 今の OMR サーバーの設定もいっしょに入れる（受け取った端末ですぐ PDF を読み取れる）</label>
+        <div class="row2">
+          <button type="button" id="inst-profile-open" data-icon="phone"><span>この端末に入れる</span></button>
+          <button type="button" id="inst-profile-save" data-icon="share"><span>ファイルを保存・送る</span></button>
+        </div>
         <div class="dlg-actions">
-          <button value="cancel" id="omr-cancel">閉じる</button>
+          <button value="ok" class="primary">閉じる</button>
         </div>
       </form>
     </dialog>
@@ -472,6 +512,8 @@
           <li><b>ジャンプ</b>：小節をタップして「ここから跳ぶ」、またはページ番号のメニューで「12 小節の後 → 30 小節へ」のように設定すると、再生中にその小節の後で自動的に跳びます（D.S.・Coda やカットの練習に）。チェックを外すと一時的に止められます。</li>
           <li><b>バックグラウンド再生</b>：再生中に画面を消したり別のアプリに切り替えても音は続きます。ロック画面やイヤホンのボタンで再生・一時停止できます（iPhone・iPad は消音スイッチがオンでも鳴ります）。</li>
           <li><b>保存</b>：楽譜はこの端末のブラウザに自動保存されます（☰ ライブラリ）。</li>
+          <li><b>まとめて読み取り</b>：PDF・画像は何曲でもまとめて選べます（PDF は1つで1曲、いっしょに選んだ画像はまとめて1曲）。読み取りは裏で順番に進み、そのあいだも ほかの楽譜を見たり再生したりできます。上の <b>読み取り中</b> のマークで進み具合を確認・取り消しできます。アプリを閉じても、次に開いたときに続きから再開し、終わったらお知らせします。</li>
+          <li><b>ホーム画面に追加</b>：メニュー「ホーム画面に追加」。全画面のアプリとして使えます。部活でまとめて配るときは、同じ画面から iPhone・iPad 用の構成プロファイル（Web Clip）を作れます。</li>
           <li><b>別の端末へ移す</b>：メニュー「この曲を書き出す」または「ライブラリをまとめて書き出す」で .fumenlive ファイルを作り（スマホ・iPad では AirDrop などで送れます）、別の端末でメニュー「書き出したデータを読み込む」（またはファイルをドロップ）。原本の画像・パートや移調の設定・セーブポイント・ジャンプもいっしょに移ります。同じ曲は新しい方が残ります。</li>
         </ul>
         <div class="dlg-actions"><button value="ok" class="primary">閉じる</button></div>

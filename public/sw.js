@@ -2,10 +2,10 @@
 // - index.html はネットワーク優先（更新をすぐ反映）
 // - JS/CSS/WASM 等はキャッシュ優先（ファイル名にハッシュが付くため）
 // - 楽器の音源（smpldsnds / gleitz）もキャッシュしてオフライン再生できるようにする
-const CACHE = 'fumenlive-v1';
+const CACHE = 'fumenlive-v2';
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/index.html', '/icon.svg', '/manifest.webmanifest'])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/index.html', '/icon.svg', '/apple-touch-icon.png', '/icon-192.png', '/manifest.webmanifest'])).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -21,6 +21,8 @@ self.addEventListener('fetch', (e) => {
   const sameOrigin = url.origin === self.location.origin;
   const soundHost = /(^|\.)github\.io$/.test(url.hostname);
   if (!sameOrigin && !soundHost) return;
+  // 構成プロファイルはいつもサーバーから
+  if (sameOrigin && url.pathname.endsWith('.mobileconfig')) return;
 
   if (req.mode === 'navigate') {
     e.respondWith(
@@ -47,5 +49,16 @@ self.addEventListener('fetch', (e) => {
           return res;
         }),
     ),
+  );
+});
+
+// 読み取り完了のお知らせをタップしたら、アプリを前に出す
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const c of list) if ('focus' in c) return c.focus();
+      return self.clients.openWindow('/');
+    }),
   );
 });

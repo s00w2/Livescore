@@ -17,7 +17,7 @@ export interface ScoreRecord {
   omrPages?: number[]; // 原本の各ページが何小節目（0始まり）から始まるか
   view?: { partIds?: string[]; transpose?: string; sounding?: boolean; tempo?: number };
   /** 読み取りチェック：サーバーで結果が食い違った小節・自動で直した小節・確認済みにしたもの */
-  review?: { omr?: string[]; fixed?: { id: string; message: string }[]; done?: string[] };
+  review?: { omr?: string[]; fixed?: { id: string; message: string }[]; done?: string[]; setup?: boolean };
   /** セーブポイント（よく使う小節） */
   marks?: { name: string; measure: string }[];
   /** ジャンプ：from 小節の終わりまで来たら to 小節の頭へ（D.S. やカットの練習用） */

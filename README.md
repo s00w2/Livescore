@@ -25,6 +25,8 @@ Newzik の LiveScore を参考にした個人開発のオープンソース実�
 | OMR（楽譜認識） | PDF・写真を読み取って MusicXML に変換（homr と Audiveris で読み取って小節ごとに多数決）。複数ページを自動で連結し、拍の数や調号の誤りを自動チェック・修正。原本と並べて見比べながら修正できる |
 | 編集 | 音の高さ・音名・臨時記号・音価・付点・3連符・休符・和音・タイ・アーティキュレーション・強弱・音部記号・調号・拍子・練習番号・テンポ・小節の追加／削除。元に戻す／やり直し。キーボード操作対応 |
 | 保存 | ブラウザ内（IndexedDB）に自動保存。ライブラリで管理。MusicXML / MIDI / MEI 書き出し、印刷・PDF保存 |
+| まとめて読み取り | PDF・画像を何曲でもまとめて追加 → 裏で順番に読み取り（その間も楽譜を見る・再生できる）。1ページごとに保存して、閉じても続きから再開。終わったら通知 |
+| ホーム画面のアプリ | PWA（Android・パソコンはインストール、iPhone・iPad はホーム画面に追加）。部活で配る用に Web Clip の構成プロファイル（/webclip.mobileconfig、Cloudflare Pages Functions）も作れる。OMR サーバーの設定も入れて配れる |
 | 端末間の移動 | 1曲ずつ／ライブラリまとめて .fumenlive ファイルに書き出し・読み込み（原本画像・表示設定・セーブポイント・ジャンプ込み。同じ曲は新しい方を残す） |
 | セーブポイント・ジャンプ | よく使う小節に名前を付けて保存。「〇小節の後 → 〇小節へ」を設定すると再生中に自動で跳ぶ |
 | その他 | ダーク／セピア表示、PWA（ホーム画面に追加・オフライン表示）、iPad 対応 |
@@ -125,6 +127,10 @@ src/
   respell.ts      異名同音の変換（♯・♭ を読みやすく）
   transfer.ts     別の端末へ移すための書き出し・読み込み（.fumenlive）
   timewarp.ts     小節の途中のテンポ変更を正しい時刻にする補正
+  omrqueue.ts     読み取り（OMR）の順番待ち・裏での処理・再開
+  webclip.ts      iPhone・iPad 用 Web Clip（構成プロファイル）の生成
+functions/
+  webclip.mobileconfig.ts  Cloudflare Pages Functions：構成プロファイルを配る
   icons.ts        UI のアイコン
   library.ts      IndexedDB への保存
 omr-server/       homr を HTTP から使う OMR サーバー

@@ -15,6 +15,8 @@ import { respellNotes, type RespellMode } from './respell';
 import { icon, hydrateIcons } from './icons';
 import { exportScores, importScores, deliverFile } from './transfer';
 import { TimeWarp, buildTimeWarp, warpFor } from './timewarp';
+import { OmrQueue, pendingJob, jobLabel } from './omrqueue';
+import { webClipProfile, webClipUrl } from './webclip';
 import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
@@ -42,6 +44,11 @@ function status(msg: string, opts: { error?: boolean; sticky?: boolean } = {}) {
 }
 
 function download(data: BlobPart, name: string, type: string) {
+  // ホーム画面のアプリ（iPhone・iPad）では普通のダウンロードができないので共有シートで
+  if (isStandalone && matchMedia('(pointer: coarse)').matches) {
+    void deliverFile(new File([data], name, { type }));
+    return;
+  }
   const url = URL.createObjectURL(new Blob([data], { type }));
   const a = document.createElement('a');
   a.href = url;
@@ -50,6 +57,94 @@ function download(data: BlobPart, name: string, type: string) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// ---------- ホーム画面のアプリ（Web Clip・PWA） ----------
+
+const isStandalone =
+  matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let installPrompt: (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | undefined;
+
+function setupInstall() {
+  document.body.classList.toggle('standalone', isStandalone);
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installPrompt = e as typeof installPrompt;
+    updateInstallHint();
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = undefined;
+    status('ホーム画面に追加しました');
+    updateInstallHint();
+  });
+  $('#install-hint-how').onclick = () => openInstall();
+  $('#install-hint-x').onclick = () => {
+    localStorage.setItem('installHintDismissed', '1');
+    updateInstallHint();
+  };
+  $('#inst-go').onclick = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const r = await installPrompt.userChoice.catch(() => ({ outcome: '' }));
+    if (r.outcome === 'accepted') $<HTMLDialogElement>('#dlg-install').close();
+    installPrompt = undefined;
+    updateInstallHint();
+  };
+  const omrFor = () => ($<HTMLInputElement>('#inst-omr').checked ? getOmrUrl() : '');
+  $('#inst-profile-open').onclick = async () => {
+    if (isIOS) {
+      // Safari で開くと「構成プロファイルがダウンロードされました」→ 設定アプリからインストール
+      const omr = omrFor();
+      location.href = '/webclip.mobileconfig' + (omr ? '?omr=' + encodeURIComponent(omr) : '');
+      status('設定アプリ →「ダウンロード済みのプロファイル」からインストールしてください', { sticky: true });
+    } else await saveWebClipProfile(omrFor(), false);
+  };
+  $('#inst-profile-save').onclick = () => void saveWebClipProfile(omrFor(), true);
+  // パソコンのアプリとして開いたときに、楽譜ファイルを渡された
+  const lq = (window as Window & { launchQueue?: { setConsumer: (f: (p: { files: { getFile: () => Promise<File> }[] }) => void) => void } }).launchQueue;
+  lq?.setConsumer(async (params) => {
+    if (!params.files?.length) return;
+    await engineReady;
+    await openFiles(await Promise.all(params.files.map((h) => h.getFile())));
+  });
+  updateInstallHint();
+}
+
+function updateInstallHint() {
+  const show = !isStandalone && (isIOS || !!installPrompt) && !localStorage.getItem('installHintDismissed');
+  $('#install-hint').hidden = !show;
+}
+
+function openInstall() {
+  $('#inst-prompt').hidden = !installPrompt || isStandalone;
+  $('#inst-ios').hidden = !isIOS || isStandalone;
+  $('#inst-other').hidden = isIOS || !!installPrompt || isStandalone;
+  $('#inst-done').hidden = !isStandalone;
+  const omr = getOmrUrl();
+  const box = $<HTMLInputElement>('#inst-omr');
+  box.disabled = !/^https:\/\//.test(omr);
+  box.checked = !box.disabled;
+  box.parentElement!.hidden = box.disabled;
+  $<HTMLDialogElement>('#dlg-install').showModal();
+}
+
+/** Web Clip の構成プロファイルをこの場で作って保存・共有（配布用） */
+async function saveWebClipProfile(omr: string, share: boolean) {
+  let iconBase64 = '';
+  try {
+    const buf = new Uint8Array(await (await fetch('/apple-touch-icon.png')).arrayBuffer());
+    let s = '';
+    for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    iconBase64 = btoa(s);
+  } catch {
+    /* アイコンなし */
+  }
+  const xml = webClipProfile({ url: webClipUrl(location.origin, /^https:\/\//.test(omr) ? omr : ''), iconBase64 });
+  const file = new File([xml], 'FumenLive.mobileconfig', { type: 'application/x-apple-aspen-config' });
+  if (share) await deliverFile(file);
+  else download(xml, file.name, file.type);
+  status('構成プロファイルを保存しました。iPhone・iPad に AirDrop やメールで送って、設定アプリからインストールします');
 }
 
 const safeName = (s: string) => (s || 'score').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80);
@@ -196,6 +291,7 @@ async function init() {
   // UI は先に有効にし、楽譜エンジンが必要な処理は engineReady を待つ
   hydrateIcons();
   bindUi();
+  setupInstall();
   void renderLibrary();
   status('楽譜エンジンを読み込み中…', { sticky: true });
   await view.init();
@@ -209,8 +305,11 @@ async function init() {
   const last = localStorage.getItem('lastScore');
   if (last && !rec) {
     const r = await getScore(last);
-    if (r) await openRecord(r);
+    if (r && !pendingJob(r)) await openRecord(r);
   }
+  // 前回の読み取りの続き
+  void renderJobs();
+  void omrQueue.resume();
   if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
@@ -432,6 +531,13 @@ function updatePageIndicator() {
 
 async function openRecord(r: ScoreRecord) {
   await engineReady;
+  const job = pendingJob(r);
+  if (job) {
+    // まだ読み取り中の曲
+    status(`「${r.title}」は${jobLabel(job)}です。終わったら開けます`);
+    openJobs();
+    return;
+  }
   player.stop();
   updatePlayButton();
   rec = r;
@@ -473,6 +579,14 @@ async function openRecord(r: ScoreRecord) {
   renderCompareImages();
   void renderLibrary();
   void requestWakeLock();
+  // 裏で読み取った楽譜を初めて開いたとき：チェックの一覧と楽器の確認
+  if (r.review?.setup) {
+    r.review.setup = false;
+    void saveScore(r);
+    updateChecks();
+    if (visibleIssues().length) showTab('check');
+    openInstrumentDialog();
+  }
 }
 
 async function createRecord(title: string, format: 'musicxml' | 'other', data: string, extra: Partial<ScoreRecord> = {}) {
@@ -506,6 +620,16 @@ async function openFile(file: File) {
   } catch (e) {
     status('開けませんでした: ' + (e as Error).message, { error: true });
   }
+}
+
+/** 何ファイルでもまとめて開く：PDF・画像は読み取りの順番待ちへ、楽譜ファイルはライブラリへ（最後の1つを表示） */
+async function openFiles(files: File[]) {
+  if (!files.length) return;
+  const omr = files.filter((f) => f.name.toLowerCase().endsWith('.pdf') || f.type.startsWith('image/'));
+  const others = files.filter((f) => !omr.includes(f));
+  if (omr.length) await runOmr(omr);
+  for (const f of others) await openFile(f);
+  if (others.length > 1) status(`${others.length}曲をライブラリに追加しました`);
 }
 
 async function openSample() {
@@ -558,7 +682,9 @@ async function renderHome() {
     const b = document.createElement('button');
     b.className = 'recent';
     b.style.setProperty('--h', String(hueOf(s.title)));
-    b.innerHTML = `<span class="thumb">${esc(initialOf(s.title))}</span><span class="meta"><b>${esc(s.title)}</b><small>${relTime(new Date(s.updatedAt))}${s.sources?.length ? ' ・ OMR' : ''}</small></span>`;
+    const job = pendingJob(s);
+    if (job) b.classList.add('pending');
+    b.innerHTML = `<span class="thumb">${job ? icon('scan') : esc(initialOf(s.title))}</span><span class="meta"><b>${esc(s.title)}</b><small>${job ? esc(jobLabel(job)) : relTime(new Date(s.updatedAt)) + (s.sources?.length ? ' ・ OMR' : '')}</small></span>`;
     b.onclick = async () => openRecord((await getScore(s.id))!);
     box.appendChild(b);
   }
@@ -578,7 +704,9 @@ async function renderLibrary() {
     const li = document.createElement('li');
     if (rec && rec.id === s.id) li.classList.add('current');
     const d = new Date(s.updatedAt);
-    li.innerHTML = `<button class="open"><span class="thumb" style="--h:${hueOf(s.title)}">${esc(initialOf(s.title))}</span><span class="meta"><span>${esc(s.title)}</span><small>${relTime(d)}${s.sources?.length ? ' ・ OMR' : ''}</small></span></button><button class="del" title="削除" aria-label="削除">${icon('trash')}</button>`;
+    const job = pendingJob(s);
+    if (job) li.classList.add('pending');
+    li.innerHTML = `<button class="open"><span class="thumb" style="--h:${hueOf(s.title)}">${job ? icon('scan') : esc(initialOf(s.title))}</span><span class="meta"><span>${esc(s.title)}</span><small>${job ? esc(jobLabel(job)) : relTime(d) + (s.sources?.length ? ' ・ OMR' : '')}</small></span></button><button class="del" title="削除" aria-label="削除">${icon('trash')}</button>`;
     li.querySelector('.open')!.addEventListener('click', async () => {
       await saveNow();
       await openRecord((await getScore(s.id))!);
@@ -586,6 +714,7 @@ async function renderLibrary() {
     });
     li.querySelector('.del')!.addEventListener('click', async () => {
       if (!confirm(`「${s.title}」を削除しますか？`)) return;
+      if (job) await omrQueue.cancel(s.id);
       await deleteScore(s.id);
       if (rec?.id === s.id) {
         rec = undefined;
@@ -1094,7 +1223,7 @@ function tapTempo() {
 
 let wakeLock: { release: () => Promise<void> } | undefined;
 async function requestWakeLock() {
-  if (!settings.wakeLock || !rec || wakeLock || document.visibilityState !== 'visible') return;
+  if (!settings.wakeLock || !(rec || omrQueue.busy) || wakeLock || document.visibilityState !== 'visible') return;
   try {
     const wl = (navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void>; addEventListener: (e: string, f: () => void) => void }> } }).wakeLock;
     if (!wl) return;
@@ -1165,6 +1294,7 @@ function turnPage(dir: 1 | -1) {
 
 function closePops() {
   $('#measure-pop').hidden = true;
+  $('#jobs-pop').hidden = true;
   $('#jump-pop').hidden = true;
 }
 
@@ -1653,113 +1783,103 @@ function syncCompareToSelection() {
 
 // ---------- OMR ----------
 
-let omrAbort: AbortController | undefined;
-async function runOmr(files: File[]) {
-  const dlg = $<HTMLDialogElement>('#dlg-omr');
-  const pagesBox = $('#omr-pages');
-  const log = $('#omr-log');
-  pagesBox.innerHTML = '';
-  log.textContent = '';
-  dlg.showModal();
-  omrAbort = new AbortController();
-  const signal = omrAbort.signal;
-  dlg.onclose = () => omrAbort?.abort();
-  const say = (m: string) => (log.textContent = m);
+// ---------- 読み取り（OMR）の順番待ち：裏で何曲でも ----------
+
+const omrQueue = new OmrQueue({
+  onChange: () => scheduleJobsUi(),
+  onDone: (r, summary) => {
+    notify(`「${r.title}」の読み取りが終わりました`, summary);
+    void renderLibrary();
+    // ホーム画面にいるときは、そのまま開く
+    if (!rec) {
+      status(`「${r.title}」の読み取りが終わりました`);
+      void openRecord(r);
+    } else status(`「${r.title}」の読み取りが終わりました（ライブラリから開けます）`);
+  },
+  onError: (r, message) => {
+    notify(`「${r.title}」を読み取れませんでした`, message);
+    status(`「${r.title}」：${message}`, { error: true });
+  },
+});
+
+/** 画面が見えていないとき（別のアプリ・画面オフ）にお知らせ */
+function notify(title: string, body: string) {
   try {
-    const pages: PageImage[] = [];
-    for (const f of files) {
-      if (f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf') pages.push(...(await pdfToImages(f, 300, say)));
-      else pages.push(await imageFileToPage(f));
-    }
-    const cards = pages.map((p, i) => {
-      const d = document.createElement('div');
-      d.className = 'omr-page';
-      d.innerHTML = `<img src="${p.url}" alt="" /><div class="st">${i + 1}: 待機中</div>`;
-      pagesBox.appendChild(d);
-      return d;
-    });
-    say('OMRサーバーを探しています…');
-    const srv = await findServer();
-    if (!srv.ok) {
-      say(srv.message);
-      return;
-    }
-    const mode = settings.omrMode;
-    const engines = srv.engines || ['homr'];
-    const how =
-      mode === 'fast'
-        ? '速さ優先（homr で1回読み取り）'
-        : `精度優先（${['homr', 'homr（画像を補正）', ...(engines.includes('audiveris') ? ['Audiveris'] : [])].join('・')} で読み取って小節ごとに比べます）`;
-    const reports: OmrReport[] = [];
-    const docs: Document[] = [];
-    const pageStarts: number[] = [];
-    let measures = 0;
-    const failed: number[] = [];
-    for (let i = 0; i < pages.length; i++) {
-      const st = cards[i].querySelector('.st')!;
-      st.textContent = `${i + 1}: 送信中…`;
-      pageStarts.push(measures);
-      say(`${i + 1} / ${pages.length} ページ目を認識しています。1ページあたり数十秒〜数分かかります。`);
-      try {
-        say(`${i + 1} / ${pages.length} ページ目を認識しています。\n${how}`);
-        const { xml, report } = await recognizePage(pages[i], (m) => (st.textContent = `${i + 1}: ${m}`), signal, mode);
-        reports[docs.length] = report;
-        const doc = parseXml(xml);
-        const firstPart = kids(doc.documentElement, 'part')[0];
-        measures += firstPart ? kids(firstPart, 'measure').length : 0;
-        docs.push(doc);
-        cards[i].classList.add('done');
-        st.textContent = `${i + 1}: 完了（${firstPart ? kids(firstPart, 'measure').length : 0}小節）`;
-      } catch (e) {
-        if ((e as Error).name === 'AbortError') throw e;
-        failed.push(i + 1);
-        cards[i].classList.add('err');
-        st.textContent = `${i + 1}: 失敗`;
-        console.error(e);
-      }
-    }
-    if (!docs.length) {
-      say('どのページも認識できませんでした。画像がはっきりしているか確認してください。');
-      return;
-    }
-    const merged = normalize(mergeScores(docs), { fixAccidentals: true });
-    const baseName = files[0].name.replace(/\.[^.]+$/, '');
-    setTitle(merged, baseName);
-    // サーバーで読み取り結果が食い違った小節を id で覚えておく
-    const okStarts = pageStarts.filter((_, i) => !failed.includes(i + 1));
-    const partEls = kids(merged.documentElement, 'part');
-    const omrIds: string[] = [];
-    let replaced = 0;
-    reports.forEach((rep, di) => {
-      replaced += rep?.replaced || 0;
-      for (const [p, m] of rep?.uncertain || []) {
-        const id = partEls[p] && kids(partEls[p], 'measure')[(okStarts[di] ?? 0) + m]?.getAttribute('id');
-        if (id) omrIds.push(id);
-      }
-    });
-    // 楽譜の決まりごとから確実に直せるものを自動で直す
-    say('読み取り結果をチェックしています…');
-    const fixed = autoFix(merged);
-    const sources: SourceFile[] = pages.map((p) => ({ name: p.label, type: 'image/png', blob: p.blob }));
-    const r = await createRecord(baseName, 'musicxml', serialize(merged), { sources, review: { omr: omrIds, fixed, done: [] } });
-    r.omrPages = pageStarts;
-    omrPages = r.omrPages;
-    await saveScore(r);
-    renderCompareImages();
-    say(`完了しました（${docs.length}ページ${failed.length ? `、失敗: ${failed.join(', ')}ページ` : ''}）。`);
-    dlg.close();
-    updateChecks();
-    const serious = visibleIssues().length;
-    status(
-      `読み取り完了：${replaced ? `比べて直した小節 ${replaced}・` : ''}自動で直した所 ${fixed.length}・確認が必要な所 ${serious}`,
-      { sticky: false },
-    );
-    if (serious) showTab('check');
-    openInstrumentDialog();
-  } catch (e) {
-    if ((e as Error).name === 'AbortError') say('中止しました');
-    else say('エラー: ' + (e as Error).message);
+    if (document.visibilityState === 'visible' || !('Notification' in window) || Notification.permission !== 'granted') return;
+    const show = () => new Notification(title, { body, icon: '/icon-192.png', tag: 'fumenlive-omr' });
+    if (navigator.serviceWorker?.controller) void navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, { body, icon: '/icon-192.png', tag: 'fumenlive-omr' })).catch(show);
+    else show();
+  } catch {
+    /* noop */
   }
+}
+
+async function runOmr(files: File[]) {
+  if (!files.length) return;
+  // 終わったときに知らせられるように（ホーム画面に追加したアプリでは iPhone でも使える）
+  try {
+    if ('Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
+  } catch {
+    /* noop */
+  }
+  const ids = await omrQueue.add(files, settings.omrMode);
+  status(`${ids.length}曲を読み取りの順番待ちに入れました。読み取り中も、ほかの楽譜を見たり再生したりできます`);
+  void renderLibrary();
+  openJobs();
+  void requestWakeLock();
+}
+
+let jobsUiTimer = 0;
+function scheduleJobsUi() {
+  if (jobsUiTimer) return;
+  jobsUiTimer = window.setTimeout(() => {
+    jobsUiTimer = 0;
+    void renderJobs();
+  }, 120);
+}
+
+async function renderJobs() {
+  const jobs = await omrQueue.jobs();
+  const chip = $('#btn-jobs');
+  chip.hidden = jobs.length === 0;
+  const running = jobs.filter((j) => j.omrJob.state !== 'error');
+  chip.classList.toggle('busy', omrQueue.busy);
+  chip.classList.toggle('error', jobs.some((j) => j.omrJob.state === 'error'));
+  $('#jobs-count').textContent = String(running.length || jobs.length);
+  const list = $('#jobs-list');
+  if (!jobs.length) {
+    list.innerHTML = '<p class="jobs-empty">読み取り中の楽譜はありません</p>';
+    if (!$('#jobs-pop').hidden) window.setTimeout(() => ($('#jobs-pop').hidden = true), 1200);
+  } else list.innerHTML = '';
+  for (const r of jobs) {
+    const j = r.omrJob;
+    const cur = omrQueue.current === r.id;
+    const total = j.pages.length;
+    const done = j.pages.filter((x) => x !== null).length + j.failed.length;
+    const row = document.createElement('div');
+    row.className = `job ${j.state}${cur ? ' current' : ''}`;
+    row.innerHTML = `<div class="job-head"><b>${esc(r.title)}</b><span>${esc(jobLabel(j))}</span></div>
+      <div class="job-bar"><i style="transform:scaleX(${total ? done / total : 0})"></i></div>
+      <div class="job-detail">${esc(cur ? omrQueue.detail : j.state === 'error' ? j.message || '' : j.mode === 'fast' ? '速さ優先' : '精度優先')}</div>
+      <div class="job-actions">${j.state === 'error' ? `<button class="retry">${icon('repeat')}<span>もう一度</span></button>` : ''}<button class="cancel">${icon('x')}<span>取り消す</span></button></div>`;
+    row.querySelector<HTMLButtonElement>('.cancel')!.onclick = async () => {
+      if (!confirm(`「${r.title}」の読み取りを取り消しますか？（読み取った分も消えます）`)) return;
+      await omrQueue.cancel(r.id);
+      void renderLibrary();
+    };
+    const retry = row.querySelector<HTMLButtonElement>('.retry');
+    if (retry) retry.onclick = () => void omrQueue.resume(true);
+    list.appendChild(row);
+  }
+  // 読み取り中は画面を暗くしない
+  if (omrQueue.busy) void requestWakeLock();
+  if (!$('#library').hidden) void renderLibrary();
+}
+
+function openJobs() {
+  closePops();
+  $('#jobs-pop').hidden = false;
+  void renderJobs();
 }
 
 // ---------- 印刷 ----------
@@ -1868,6 +1988,9 @@ async function menuAction(act: string) {
     case 'settings':
       openSettings();
       break;
+    case 'install':
+      openInstall();
+      break;
     case 'help':
       $<HTMLDialogElement>('#dlg-help').showModal();
       break;
@@ -1923,9 +2046,9 @@ function bindUi() {
   });
 
   $<HTMLInputElement>('#file-input').onchange = async (e) => {
-    const f = (e.target as HTMLInputElement).files?.[0];
+    const fs = Array.from((e.target as HTMLInputElement).files || []);
     (e.target as HTMLInputElement).value = '';
-    if (f) await openFile(f);
+    await openFiles(fs);
   };
   $<HTMLInputElement>('#import-input').onchange = async (e) => {
     const fs = Array.from((e.target as HTMLInputElement).files || []);
@@ -2292,6 +2415,9 @@ function bindUi() {
     status('反復を解除しました');
   };
   $('#mp-close').onclick = () => ($('#measure-pop').hidden = true);
+  $('#btn-jobs').onclick = () => ($('#jobs-pop').hidden ? openJobs() : ($('#jobs-pop').hidden = true));
+  $('#jobs-close').onclick = () => ($('#jobs-pop').hidden = true);
+  $('#jobs-add').onclick = () => $<HTMLInputElement>('#omr-input').click();
   $('#mp-mark').onclick = () => {
     $('#measure-pop').hidden = true;
     const n = popMeasure?.label.replace('小節', '');
@@ -2474,9 +2600,7 @@ function bindUi() {
     document.body.classList.remove('dragging');
     const files = Array.from(e.dataTransfer?.files || []);
     if (!files.length) return;
-    const omrFiles = files.filter((f) => f.name.toLowerCase().endsWith('.pdf') || f.type.startsWith('image/'));
-    if (omrFiles.length) await runOmr(omrFiles);
-    else await openFile(files[0]);
+    await openFiles(files);
   });
 
   // 画面サイズの変更
