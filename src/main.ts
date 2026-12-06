@@ -11,6 +11,8 @@ import {
 } from './harmony';
 import { germanName } from './notenames';
 import { checkScore, fixIssue, autoFix, type Issue } from './check';
+import { respellNotes, type RespellMode } from './respell';
+import { icon, hydrateIcons } from './icons';
 import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
@@ -73,6 +75,7 @@ interface Settings {
   harmony: boolean;
   omrMode: 'accurate' | 'fast';
   checkMinor: boolean;
+  respell: RespellMode;
 }
 const settings: Settings = {
   samples: true,
@@ -97,6 +100,7 @@ const settings: Settings = {
   harmony: false,
   omrMode: 'accurate',
   checkMinor: false,
+  respell: 'off',
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
@@ -152,6 +156,7 @@ async function init() {
   player.onEnd = () => updatePlayButton();
   document.body.classList.toggle('mode-scroll', settings.mode === 'scroll');
   // UI は先に有効にし、楽譜エンジンが必要な処理は engineReady を待つ
+  hydrateIcons();
   bindUi();
   void renderLibrary();
   status('楽譜エンジンを読み込み中…', { sticky: true });
@@ -225,6 +230,11 @@ function screenXml(): string {
   keyTable = undefined;
   if (!d) return rec.data;
   const disp = displayTransposition();
+  if (settings.respell !== 'off' && !editing) {
+    // 異名同音の変換は表示用のコピーにだけ行う（保存データ・書き出しは元のまま）
+    if (d === fullDoc) d = fullDoc.cloneNode(true) as Document;
+    respellNotes(d, settings.respell, disp);
+  }
   if (settings.noteNames !== 'off') {
     if (d === fullDoc) d = fullDoc.cloneNode(true) as Document;
     addNoteNames(d, settings.noteNames, settings.noteNamesConcert, disp);
@@ -451,7 +461,41 @@ async function saveNow() {
 
 // ---------- ライブラリ ----------
 
+function hueOf(t: string): number {
+  let h = 0;
+  for (const c of t) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+function initialOf(t: string): string {
+  return (t.trim()[0] || '♪').toUpperCase();
+}
+function relTime(d: Date): string {
+  const sec = (Date.now() - d.getTime()) / 1000;
+  if (sec < 60) return 'たった今';
+  if (sec < 3600) return `${Math.floor(sec / 60)}分前`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}時間前`;
+  if (sec < 86400 * 7) return `${Math.floor(sec / 86400)}日前`;
+  return d.toLocaleDateString();
+}
+
+/** ホーム画面の「最近の楽譜」 */
+async function renderHome() {
+  const all = await listScores();
+  const box = $('#home-recent');
+  $('#home-recent-wrap').hidden = all.length === 0;
+  box.innerHTML = '';
+  for (const s of all.slice(0, 6)) {
+    const b = document.createElement('button');
+    b.className = 'recent';
+    b.style.setProperty('--h', String(hueOf(s.title)));
+    b.innerHTML = `<span class="thumb">${esc(initialOf(s.title))}</span><span class="meta"><b>${esc(s.title)}</b><small>${relTime(new Date(s.updatedAt))}${s.sources?.length ? ' ・ OMR' : ''}</small></span>`;
+    b.onclick = async () => openRecord((await getScore(s.id))!);
+    box.appendChild(b);
+  }
+}
+
 async function renderLibrary() {
+  void renderHome();
   const list = $('#lib-list');
   const q = $<HTMLInputElement>('#lib-search').value.trim().toLowerCase();
   const scores = (await listScores()).filter((s) => !q || s.title.toLowerCase().includes(q));
@@ -464,7 +508,7 @@ async function renderLibrary() {
     const li = document.createElement('li');
     if (rec && rec.id === s.id) li.classList.add('current');
     const d = new Date(s.updatedAt);
-    li.innerHTML = `<button class="open"><span>${esc(s.title)}</span><small>${d.toLocaleDateString()} ${d.toLocaleTimeString().slice(0, 5)}${s.sources?.length ? ' ・ OMR' : ''}</small></button><button class="del" title="削除">🗑</button>`;
+    li.innerHTML = `<button class="open"><span class="thumb" style="--h:${hueOf(s.title)}">${esc(initialOf(s.title))}</span><span class="meta"><span>${esc(s.title)}</span><small>${relTime(d)}${s.sources?.length ? ' ・ OMR' : ''}</small></span></button><button class="del" title="削除" aria-label="削除">${icon('trash')}</button>`;
     li.querySelector('.open')!.addEventListener('click', async () => {
       await saveNow();
       await openRecord((await getScore(s.id))!);
@@ -819,6 +863,7 @@ function updateCursor() {
   const pos = player.position;
   const s = Math.max(0, pos);
   $('#time').textContent = `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  $('#progress-fill').style.transform = `scaleX(${player.duration ? Math.min(1, s / player.duration) : 0})`;
   const ms = Math.round(pos * 1000);
   if (Math.abs(ms - lastCursorMs) < 15) return;
   lastCursorMs = ms;
@@ -833,9 +878,11 @@ function updateCursor() {
 }
 
 function updatePlayButton() {
-  const icon = player.playing ? '⏸' : '▶';
-  $('#btn-play').textContent = icon;
-  $('#focus-play').textContent = icon;
+  const ic = icon(player.playing ? 'pause' : 'play');
+  $('#btn-play').innerHTML = ic;
+  $('#focus-play').innerHTML = ic;
+  $('#btn-play').setAttribute('aria-label', player.playing ? '一時停止' : '再生');
+  document.body.classList.toggle('is-playing', player.playing);
   if (!player.playing) {
     cancelAnimationFrame(rafId);
     if (!player.clickOnly) $('#beat-dots').innerHTML = '';
@@ -865,7 +912,8 @@ function setBpm(bpm: number) {
 function updateTempoLabel() {
   const bpm = currentBpm();
   const pct = Math.round(tempoFactor * 100);
-  $('#tempo-label').textContent = `♩=${bpm}`;
+  $('#tempo-label').innerHTML = `<svg class="qn" viewBox="0 0 10 22" aria-hidden="true"><ellipse cx="4.2" cy="18" rx="4.2" ry="3" transform="rotate(-22 4.2 18)" fill="currentColor"/><path d="M7.9 17V1.5" stroke="currentColor" stroke-width="1.6"/></svg>${bpm}`;
+  $('#tempo-label').setAttribute('aria-label', `四分音符=${bpm}`);
   $('#tempo-pct').textContent = pct === 100 ? '' : `${pct}%`;
   $('#btn-tempo').classList.toggle('changed', pct !== 100);
   $('#bpm-value').textContent = String(bpm);
@@ -1576,6 +1624,12 @@ function bindUi() {
 
   // 再生
   $('#btn-play').onclick = () => void togglePlay();
+  $('#progress').addEventListener('click', (e) => {
+    if (!rec || !player.duration) return;
+    preparePlayback();
+    const r = $('#progress').getBoundingClientRect();
+    seekMs(((e.clientX - r.left) / r.width) * player.duration * 1000);
+  });
   $('#btn-stop').onclick = () => {
     player.stop();
     updatePlayButton();
@@ -1720,6 +1774,13 @@ function bindUi() {
     syncViewSheet();
     refresh(true);
   });
+  $<HTMLSelectElement>('#set-respell').value = settings.respell;
+  $<HTMLSelectElement>('#set-respell').onchange = (e) => {
+    settings.respell = (e.target as HTMLSelectElement).value as RespellMode;
+    saveSettings();
+    refresh(true);
+    if (settings.respell !== 'off') status('♯・♭ を読みやすい音名で表示しています（保存データは元のまま）');
+  };
   $<HTMLInputElement>('#set-keyhint').onchange = (e) => {
     settings.keyHint = (e.target as HTMLInputElement).checked;
     saveSettings();

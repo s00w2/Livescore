@@ -66,8 +66,12 @@ export class ScoreView {
     const rect = this.el.getBoundingClientRect();
     const cols = this.columns;
     const scale = this.opts.zoom;
-    const w = Math.max(300, (rect.width - 16 * cols) / cols);
-    const h = Math.max(300, rect.height - 16);
+    // 余白（CSS の padding と列の間隔）を除いた大きさ
+    const cs = getComputedStyle(this.el);
+    const px = (v: string) => parseFloat(v) || 0;
+    const gap = px(cs.columnGap);
+    const w = Math.max(300, (rect.width - px(cs.paddingLeft) - px(cs.paddingRight) - gap * (cols - 1)) / cols - 2);
+    const h = Math.max(300, rect.height - px(cs.paddingTop) - px(cs.paddingBottom) - 2);
     return {
       scale,
       pageWidth: Math.round((w * 100) / scale),

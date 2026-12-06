@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#1f2937" />
+    <meta name="theme-color" content="#f4f5fa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c0d12" media="(prefers-color-scheme: dark)" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -14,7 +15,8 @@
   <body>
     <header id="toolbar">
       <div class="group">
-        <button id="btn-library" title="ライブラリ" aria-label="ライブラリ">☰</button>
+        <button id="btn-library" class="ibtn" title="ライブラリ" aria-label="ライブラリ" data-icon="library"></button>
+        <span class="brand-dot" aria-hidden="true"></span>
         <input id="title" class="title" value="FumenLive" spellcheck="false" title="曲名（クリックで編集）" />
       </div>
 
@@ -28,45 +30,46 @@
           <option value="f">F楽器用に移調</option>
           <option value="custom">半音ずつ移調…</option>
         </select>
-        <button id="btn-zoom-out" class="wide-only" title="縮小">−</button>
-        <button id="btn-zoom-in" class="wide-only" title="拡大">＋</button>
-        <button id="btn-view" title="表示（ドレミ・実音の調・拡大・全画面）" aria-label="表示の設定">Aa</button>
-        <button id="btn-compare" title="原本（PDF/画像）と見比べ" hidden>⇆</button>
-        <button id="btn-check" class="check-btn" title="読み取りチェック（確認が必要な所）" hidden>⚠<span id="btn-check-count"></span></button>
-        <button id="btn-panel" title="パート・ミキサー" aria-label="パート">🎚</button>
-        <button id="btn-edit" title="編集モード（OMRの誤りを修正）" aria-label="編集">✎</button>
-        <button id="btn-menu" title="メニュー" aria-label="メニュー">⋯</button>
+        <span class="tb-sep wide-only"></span>
+        <button id="btn-zoom-out" class="ibtn wide-only" title="縮小" aria-label="縮小" data-icon="minus"></button>
+        <button id="btn-zoom-in" class="ibtn wide-only" title="拡大" aria-label="拡大" data-icon="plus"></button>
+        <button id="btn-view" class="ibtn txt" title="表示（ドレミ・実音の調・拡大・全画面）" aria-label="表示の設定">Aa</button>
+        <button id="btn-compare" class="ibtn" title="原本（PDF/画像）と見比べ" aria-label="原本と見比べ" data-icon="compare" hidden></button>
+        <button id="btn-check" class="ibtn check-btn" title="読み取りチェック（確認が必要な所）" aria-label="読み取りチェック" data-icon="alert" hidden><span id="btn-check-count"></span></button>
+        <button id="btn-panel" class="ibtn" title="パート・ミキサー" aria-label="パート" data-icon="sliders"></button>
+        <button id="btn-edit" class="ibtn" title="編集モード（OMRの誤りを修正）" aria-label="編集" data-icon="pencil"></button>
+        <button id="btn-menu" class="ibtn" title="メニュー" aria-label="メニュー" data-icon="more"></button>
       </div>
     </header>
 
     <div id="menu" class="popup" hidden>
-      <button data-act="open">📂 楽譜ファイルを開く（MusicXML / MXL / MEI / ABC）</button>
-      <button data-act="omr">📷 PDF・画像から読み取る（OMR）</button>
-      <button data-act="sample">🎺 サンプル曲（吹奏楽）を開く</button>
-      <button data-act="edit" class="phone-only">✎ 編集モード（OMRの誤りを修正）</button>
+      <button data-act="open" data-icon="folder"><span>楽譜ファイルを開く<small>MusicXML / MXL / MEI / ABC</small></span></button>
+      <button data-act="omr" data-icon="scan"><span>PDF・画像から読み取る<small>OMR（楽譜認識）</small></span></button>
+      <button data-act="sample" data-icon="music"><span>サンプル曲を開く</span></button>
+      <button data-act="edit" class="phone-only" data-icon="pencil"><span>編集モード</span></button>
       <hr />
-      <button data-act="save-copy">📑 複製を保存</button>
-      <button data-act="export-xml">⬇ MusicXML で書き出し（表示中のパート）</button>
-      <button data-act="export-xml-full">⬇ MusicXML で書き出し（全パート）</button>
-      <button data-act="export-mid">⬇ MIDI で書き出し</button>
-      <button data-act="export-mei">⬇ MEI で書き出し</button>
-      <button data-act="print">🖨 印刷 / PDF 保存（表示中のパート）</button>
-      <button data-act="print-all-parts">🖨 全パート譜を印刷</button>
+      <button data-act="save-copy" data-icon="copy"><span>複製を保存</span></button>
+      <button data-act="export-xml" data-icon="download"><span>MusicXML で書き出し<small>表示中のパート</small></span></button>
+      <button data-act="export-xml-full" data-icon="download"><span>MusicXML で書き出し<small>全パート</small></span></button>
+      <button data-act="export-mid" data-icon="download"><span>MIDI で書き出し</span></button>
+      <button data-act="export-mei" data-icon="download"><span>MEI で書き出し</span></button>
+      <button data-act="print" data-icon="printer"><span>印刷・PDF 保存<small>表示中のパート</small></span></button>
+      <button data-act="print-all-parts" data-icon="printer"><span>全パート譜を印刷</span></button>
       <hr />
-      <button data-act="settings">⚙ 設定</button>
-      <button data-act="help">❓ 使い方</button>
+      <button data-act="settings" data-icon="settings"><span>設定</span></button>
+      <button data-act="help" data-icon="help"><span>使い方</span></button>
     </div>
 
     <main id="main">
       <aside id="library" class="drawer left" hidden>
         <div class="drawer-head">
           <strong>ライブラリ</strong>
-          <button data-close="library">✕</button>
+          <button data-close="library" data-icon="x" aria-label="閉じる"></button>
         </div>
-        <input id="lib-search" type="search" placeholder="曲名で検索" />
+        <label class="search"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input id="lib-search" type="search" placeholder="曲名で検索" /></label>
         <div class="lib-actions">
-          <button data-act="open">📂 ファイル</button>
-          <button data-act="omr">📷 PDF読取</button>
+          <button data-act="open" data-icon="folder"><span>ファイル</span></button>
+          <button data-act="omr" data-icon="scan"><span>PDF読取</span></button>
         </div>
         <ul id="lib-list"></ul>
       </aside>
@@ -83,27 +86,27 @@
 
       <div id="score-wrap">
         <div id="score" tabindex="0"></div>
-        <button id="turn-prev" class="turn" aria-label="前のページ">‹</button>
-        <button id="turn-next" class="turn" aria-label="次のページ">›</button>
+        <button id="turn-prev" class="turn" aria-label="前のページ"><span data-icon="left"></span></button>
+        <button id="turn-next" class="turn" aria-label="次のページ"><span data-icon="right"></span></button>
         <div id="page-nav">
-          <button id="pn-prev" aria-label="前のページ">‹</button>
+          <button id="pn-prev" aria-label="前のページ" data-icon="left"></button>
           <button id="page-indicator" title="ページ・小節・練習番号へ移動"></button>
-          <button id="pn-next" aria-label="次のページ">›</button>
+          <button id="pn-next" aria-label="次のページ" data-icon="right"></button>
         </div>
         <div id="measure-pop" class="mpop" hidden>
           <span id="mp-label"></span>
-          <button id="mp-play" class="primary">▶ ここから再生</button>
+          <button id="mp-play" class="primary" data-icon="play"><span>ここから再生</span></button>
           <button id="mp-a" title="この小節から繰り返す">⟲ ここから</button>
           <button id="mp-b" title="この小節まで繰り返す">ここまで ⟳</button>
           <button id="mp-loop-off" hidden>反復を解除</button>
-          <button id="mp-close" aria-label="閉じる">✕</button>
+          <button id="mp-close" aria-label="閉じる" data-icon="x"></button>
         </div>
         <div id="jump-pop" class="jpop" hidden>
-          <div class="sheet-head"><strong>移動</strong><button id="jp-close" aria-label="閉じる">✕</button></div>
+          <div class="sheet-head"><strong>移動</strong><button id="jp-close" aria-label="閉じる" data-icon="x"></button></div>
           <div class="jp-row">
-            <button id="jp-first" title="最初のページ">⏮</button>
+            <button id="jp-first" title="最初のページ" aria-label="最初のページ" data-icon="rewind"></button>
             <input id="jp-page" type="range" min="1" max="1" step="1" />
-            <button id="jp-last" title="最後のページ">⏭</button>
+            <button id="jp-last" title="最後のページ" aria-label="最後のページ" class="flip" data-icon="rewind"></button>
           </div>
           <div class="jp-page-label" id="jp-page-label"></div>
           <form id="jp-form" class="jp-row">
@@ -113,14 +116,23 @@
           <div id="jp-marks-wrap"><div class="jp-sub">練習番号</div><div id="jp-marks" class="jp-marks"></div></div>
         </div>
         <div id="empty" class="empty">
-          <h1>FumenLive</h1>
-          <p>吹奏楽のための楽譜ビューア</p>
-          <div class="empty-actions">
-            <button data-act="open" class="big">📂 楽譜ファイルを開く<small>MusicXML / MXL / MEI</small></button>
-            <button data-act="omr" class="big">📷 PDF・画像から読み取る<small>OMR（楽譜認識）</small></button>
-            <button data-act="sample" class="big">🎺 サンプルを開く<small>吹奏楽の短い曲</small></button>
+          <div class="home">
+            <div class="hero">
+              <div class="logo" aria-hidden="true"><svg viewBox="0 0 48 48"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c6cff"/><stop offset="1" stop-color="#e0559b"/></linearGradient></defs><rect width="48" height="48" rx="14" fill="url(#lg)"/><path d="M19 33V15l14-3v18" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="15.5" cy="33" r="4" fill="#fff"/><circle cx="29.5" cy="30" r="4" fill="#fff"/></svg></div>
+              <h1>FumenLive</h1>
+              <p>吹奏楽のための、ライブな楽譜。<br class="phone-br" />パート譜・移調・再生・練習を、ひとつに。</p>
+            </div>
+            <div class="home-actions">
+              <button data-act="open" class="hcard-btn"><span class="hic c1" data-icon="folder"></span><b>楽譜ファイルを開く</b><small>MusicXML / MXL / MEI</small></button>
+              <button data-act="omr" class="hcard-btn"><span class="hic c2" data-icon="scan"></span><b>PDF・写真から読み取る</b><small>OMR で楽譜をデジタル化</small></button>
+              <button data-act="sample" class="hcard-btn"><span class="hic c3" data-icon="music"></span><b>サンプルを開く</b><small>吹奏楽の短い曲</small></button>
+            </div>
+            <section id="home-recent-wrap" hidden>
+              <div class="home-sub"><span data-icon="clock"></span>最近の楽譜</div>
+              <div id="home-recent" class="recent-grid"></div>
+            </section>
+            <p class="hint">ファイルをここにドラッグ＆ドロップしても開けます</p>
           </div>
-          <p class="hint">ファイルをここにドラッグ＆ドロップしても開けます</p>
         </div>
       </div>
 
@@ -129,7 +141,7 @@
           <button data-tab="parts" class="active">パート</button>
           <button data-tab="edit">編集</button>
           <button data-tab="check">チェック<span id="check-count" class="badge"></span></button>
-          <button data-close="panel">✕</button>
+          <button data-close="panel" data-icon="x" aria-label="閉じる"></button>
         </div>
         <div id="tab-parts" class="tab">
           <div class="row">
@@ -248,35 +260,36 @@
 
 
     <footer id="transport">
-      <button id="btn-rewind" title="先頭へ (Home)" aria-label="先頭へ">⏮</button>
-      <button id="btn-play" class="primary play" title="再生 / 一時停止 (Space)" aria-label="再生">▶</button>
-      <button id="btn-stop" class="hide-phone" title="停止" aria-label="停止">⏹</button>
+      <div id="progress" title="クリックでその位置へ"><div id="progress-fill"></div></div>
+      <button id="btn-rewind" class="ibtn" title="先頭へ (Home)" aria-label="先頭へ" data-icon="rewind"></button>
+      <button id="btn-play" class="play" title="再生 / 一時停止 (Space)" aria-label="再生" data-icon="play"></button>
+      <button id="btn-stop" class="ibtn hide-phone" title="停止" aria-label="停止" data-icon="stop"></button>
       <span id="time" class="time">0:00</span>
       <button id="btn-tempo" class="tempo-chip" title="テンポ・メトロノームの設定">
         <span id="tempo-label">♩=120</span><small id="tempo-pct">100%</small>
       </button>
-      <button id="btn-metronome" class="metro" title="メトロノーム (M)" aria-label="メトロノーム"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l4.5 18h-15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 16 17.5 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M6.5 15h11" stroke="currentColor" stroke-width="1.4"/></svg></button>
+      <button id="btn-metronome" class="ibtn metro" title="メトロノーム (M)" aria-label="メトロノーム"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l4.5 18h-15z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 16 17.5 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M6.5 15h11" stroke="currentColor" stroke-width="1.4"/></svg></button>
       <span id="beat-dots" class="beat-dots" aria-hidden="true"></span>
       <span class="spacer"></span>
       <button id="btn-harmony" class="harm-btn" title="今の位置の調と和音（純正律の補正）" hidden>和<span class="hide-phone">音</span></button>
-      <button id="btn-loop-a" title="ループ開始位置（今の位置）">A</button>
-      <button id="btn-loop-b" title="ループ終了位置（今の位置）">B</button>
-      <button id="btn-focus" title="楽譜だけを表示（全画面）" aria-label="全画面">⛶</button>
+      <button id="btn-loop-a" class="ibtn loopbtn" title="ループ開始位置（今の位置）">A</button>
+      <button id="btn-loop-b" class="ibtn loopbtn" title="ループ終了位置（今の位置）">B</button>
+      <button id="btn-focus" class="ibtn" title="楽譜だけを表示（全画面）" aria-label="全画面" data-icon="expand"></button>
     </footer>
 
     <div id="focus-bar" hidden>
-      <button id="focus-play" aria-label="再生">▶</button>
-      <button id="focus-exit" title="全画面を終わる" aria-label="全画面を終わる">✕</button>
+      <button id="focus-play" aria-label="再生" data-icon="play"></button>
+      <button id="focus-exit" title="全画面を終わる" aria-label="全画面を終わる" data-icon="x"></button>
     </div>
     <div id="beat-flash" aria-hidden="true"></div>
 
     <aside id="harmony-card" class="hcard" hidden>
-      <div class="sheet-head"><strong id="h-title">調と和音</strong><button id="h-close" aria-label="閉じる">✕</button></div>
+      <div class="sheet-head"><strong id="h-title">調と和音</strong><button id="h-close" aria-label="閉じる" data-icon="x"></button></div>
       <div id="h-body"></div>
     </aside>
 
     <div id="sheet-tempo" class="sheet" hidden>
-      <div class="sheet-head"><strong>テンポ・メトロノーム</strong><button data-close-sheet aria-label="閉じる">✕</button></div>
+      <div class="sheet-head"><strong>テンポ・メトロノーム</strong><button data-close-sheet aria-label="閉じる" data-icon="x"></button></div>
       <div class="bpm-row">
         <button data-bpm="-5">−5</button>
         <button data-bpm="-1">−1</button>
@@ -318,16 +331,16 @@
     </div>
 
     <div id="sheet-view" class="sheet" hidden>
-      <div class="sheet-head"><strong>表示</strong><button data-close-sheet aria-label="閉じる">✕</button></div>
+      <div class="sheet-head"><strong>表示</strong><button data-close-sheet aria-label="閉じる" data-icon="x"></button></div>
       <div class="seg" id="seg-mode">
-        <button data-mode="page">📄 ページめくり</button>
-        <button data-mode="scroll">📜 スクロール</button>
+        <button data-mode="page" data-icon="page"><span>ページめくり</span></button>
+        <button data-mode="scroll" data-icon="scroll"><span>スクロール</span></button>
       </div>
       <div class="zoom-row">
         <span>大きさ</span>
-        <button id="zoom-out2" aria-label="縮小">−</button>
+        <button id="zoom-out2" aria-label="縮小" data-icon="minus"></button>
         <span id="zoom-value">45%</span>
-        <button id="zoom-in2" aria-label="拡大">＋</button>
+        <button id="zoom-in2" aria-label="拡大" data-icon="plus"></button>
       </div>
       <label class="field">音符の下に音名を表示
         <select id="set-names">
@@ -343,6 +356,13 @@
         <button data-np="shown">楽譜に書かれた音で</button>
         <button data-np="concert">実音（ピアノの音）で</button>
       </div>
+      <label class="field">♯・♭ を読みやすく（異名同音に変換）
+        <select id="set-respell">
+          <option value="off">変換しない（楽譜どおり）</option>
+          <option value="simple">読みにくい音だけ（ミ♯→ファ・シ♯→ド・ド♭→シ・𝄪/𝄫 をなくす）</option>
+          <option value="key">調に合わせる（調号にある音へ：変ロ長調のラ♯→シ♭ なども）</option>
+        </select>
+      </label>
       <label class="check"><input type="checkbox" id="set-keyhint" /> 調号のそばに実音の調を表示（例：実音 B♭）</label>
       <label class="check"><input type="checkbox" id="set-mnum2" /> すべての小節に小節番号</label>
       <label class="check"><input type="checkbox" id="set-harmony" /> <span><b>調と和音の分析</b>（音符をタップすると、何 Dur か・何の和音か・各パートが純正律で何セント直すかを表示）</span></label>
@@ -351,7 +371,7 @@
         <button data-theme="sepia">セピア</button>
         <button data-theme="dark">ダーク</button>
       </div>
-      <button id="btn-focus2" class="wide">⛶ 楽譜だけを表示（全画面）</button>
+      <button id="btn-focus2" class="wide" data-icon="expand"><span>楽譜だけを表示（全画面）</span></button>
     </div>
 
     <div id="status" hidden></div>
@@ -424,6 +444,7 @@
           <li><b>テンポ・メトロノーム</b>：下の「♩=120」をタップ。テンポを変えると再生の音も同じテンポになります。メトロノームは再生に合わせて鳴り、1小節のカウントや、メトロノームだけ鳴らすこともできます。「タップ」でテンポを合わせられます。</li>
           <li><b>ドレミ表示</b>：「Aa」→「音符の下に音名を表示」。楽譜どおりの音名か、実音（ピアノの音）の音名かを選べます。ドイツ音名・移動ドにも対応。</li>
           <li><b>調と和音の分析</b>：「Aa」→「調と和音の分析」をオンにして音符をタップすると、その部分が何 Dur（何調）か、鳴っている和音、各パートの音が和音の何の音か（根音・第3音など）と、純正律で響かせるには何セント上げ下げするかを表示します。再生中は自動で更新されます。</li>
+          <li><b>♯・♭ を読みやすく</b>：「Aa」→「♯・♭ を読みやすく」。ミ♯→ファ、ド♭→シ、ダブルシャープ・ダブルフラットなどを、同じ高さの読みやすい音名で表示します。「調に合わせる」では、変ロ長調のラ♯→シ♭のように、調号にある音で書ける音はそちらにそろえます（移調表示にも対応。保存データは変えません）。</li>
           <li><b>実音の調</b>：移調楽器の楽譜では、調号のそばに「実音 B♭」のように、合奏全体の調を表示します。</li>
           <li><b>スマホ・タブレット</b>：2本指で拡大・縮小、左右にスワイプでページめくり。「⛶」で楽譜だけの全画面表示。</li>
           <li><b>読み取りチェック</b>：PDF・画像から読み取ると、拍の数が合わない小節・1パートだけ違う調号や拍子・楽器の音域外の音・読み取り結果が食い違った小節を自動で探して「チェック」タブ（⚠）に一覧表示します。確実に直せるものは自動で直します。タップで原本と並べて確認できます。</li>
