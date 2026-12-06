@@ -105,6 +105,7 @@ export class ScoreView {
     this.data = data;
     this.tk.setOptions(this.verovioOptions());
     const ok = this.tk.loadData(data);
+    this.svgCache.clear();
     if (!ok) throw new Error('楽譜を読み込めませんでした（形式を確認してください）');
     this.pageCount = this.tk.getPageCount();
     if (!keepPage) this.page = 1;
@@ -120,6 +121,7 @@ export class ScoreView {
     const sel = this.selected;
     this.tk.setOptions(this.verovioOptions());
     this.tk.loadData(this.data);
+    this.svgCache.clear();
     this.pageCount = this.tk.getPageCount();
     if (anchor) {
       const p = this.tk.getPageWithElement(anchor);
@@ -162,7 +164,7 @@ export class ScoreView {
         const div = document.createElement('div');
         div.className = 'page';
         if (p <= this.pageCount) {
-          div.innerHTML = this.tk.renderToSVG(p);
+          div.innerHTML = this.svgOf(p);
           div.dataset.page = String(p);
         }
         this.el.appendChild(div);
@@ -195,6 +197,37 @@ export class ScoreView {
     this.reapplyClasses();
     this.onPageChange?.();
     this.onRendered?.();
+    this.prefetch();
+  }
+
+  // ---------- ページの SVG を先に作っておく（ページめくりを一瞬で、再生を止めないように） ----------
+  private svgCache = new Map<number, string>();
+  private prefetchHandle = 0;
+
+  private svgOf(p: number): string {
+    let svg = this.svgCache.get(p);
+    if (svg === undefined) {
+      svg = this.tk.renderToSVG(p);
+      this.svgCache.set(p, svg);
+    }
+    return svg;
+  }
+
+  /** 次のページ（と前のページ）を手の空いたときに描いておく */
+  private prefetch() {
+    const w = window as Window & { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (h: number) => void };
+    if (this.prefetchHandle) (w.cancelIdleCallback || clearTimeout)(this.prefetchHandle);
+    this.prefetchHandle = 0;
+    if (this.opts.mode !== 'page') return;
+    const want = [this.page + this.columns, this.page + this.columns + 1, this.page - 1].filter((p) => p >= 1 && p <= this.pageCount && !this.svgCache.has(p));
+    if (!want.length) return;
+    const run = () => {
+      this.prefetchHandle = 0;
+      const p = want.shift();
+      if (p !== undefined && !this.svgCache.has(p)) this.svgOf(p);
+      if (want.length) this.prefetchHandle = w.requestIdleCallback ? w.requestIdleCallback(run, { timeout: 1500 }) : window.setTimeout(run, 200);
+    };
+    this.prefetchHandle = w.requestIdleCallback ? w.requestIdleCallback(run, { timeout: 1500 }) : window.setTimeout(run, 200);
   }
 
   private renderPageInto(div: HTMLElement) {

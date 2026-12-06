@@ -144,10 +144,105 @@ export function setTitle(doc: Document, title: string) {
 export function normalize(doc: Document, opts: { fixAccidentals?: boolean } = {}): Document {
   if (doc.documentElement.tagName === 'score-timewise') doc = timewiseToPartwise(doc);
   normalizeDivisions(doc);
+  fixTuplets(doc);
   ensureIds(doc);
   const needAcc = opts.fixAccidentals ?? !hasAnyAccidentalMarks(doc);
   if (needAcc) recomputeAccidentals(doc);
   return doc;
+}
+
+const TYPE_Q: Record<string, number> = { maxima: 32, long: 16, breve: 8, whole: 4, half: 2, quarter: 1, eighth: 0.5, '16th': 0.25, '32nd': 0.125, '64th': 0.0625, '128th': 0.03125, '256th': 0.015625 };
+
+/**
+ * 連符の範囲を示す <tuplet type="start/stop"> が抜けている連符に付け足す。
+ * Verovio はこの印がないと、<time-modification> があっても連符を普通の音符の長さで鳴らしてしまう
+ * （OMR の結果や一部のソフトの書き出しで起きる）。付け足した数を返す
+ */
+export function fixTuplets(doc: Document): number {
+  let added = 0;
+  const isPow2Value = (q: number) => {
+    for (let v = 1 / 64; v <= 8; v *= 2) if (Math.abs(q - v) < 1e-6 || Math.abs(q - v * 1.5) < 1e-6) return true;
+    return false;
+  };
+  const mark = (n: Element, type: 'start' | 'stop') => {
+    let nots = kid(n, 'notations');
+    if (!nots) {
+      nots = doc.createElement('notations');
+      const before = kid(n, 'lyric') || kid(n, 'play') || kid(n, 'listen');
+      if (before) n.insertBefore(nots, before);
+      else n.appendChild(nots);
+    }
+    const t = doc.createElement('tuplet');
+    t.setAttribute('type', type);
+    nots.appendChild(t);
+    added++;
+  };
+  for (const part of kids(doc.documentElement, 'part')) {
+    let divs = 1;
+    for (const m of kids(part, 'measure')) {
+      for (const a of kids(m, 'attributes')) if (kid(a, 'divisions')) divs = num(a, 'divisions', divs);
+      // 声部ごとに順に見る
+      const voices = new Map<string, Element[]>();
+      for (const n of kids(m, 'note')) {
+        if (kid(n, 'chord') || kid(n, 'grace')) continue;
+        const v = (txt(n, 'voice') || '1') + '/' + (txt(n, 'staff') || '1');
+        if (!voices.has(v)) voices.set(v, []);
+        voices.get(v)!.push(n);
+      }
+      for (const notes of voices.values()) {
+        let depth = 0; // もともと印がある連符の中か
+        let group: Element[] = [];
+        let key = '';
+        let sum = 0;
+        let actual = 0;
+        let minQ = Infinity; // 組の中でいちばん短い音価
+        const close = () => {
+          if (group.length) {
+            mark(group[0], 'start');
+            mark(group[group.length - 1], 'stop');
+          }
+          group = [];
+          sum = 0;
+          minQ = Infinity;
+          key = '';
+        };
+        for (const n of notes) {
+          const existing = Array.from(n.querySelectorAll('notations > tuplet'));
+          if (existing.length || depth > 0) {
+            if (group.length) close();
+            for (const t of existing) {
+              if (t.getAttribute('type') === 'start') depth++;
+              else if (t.getAttribute('type') === 'stop') depth = Math.max(0, depth - 1);
+            }
+            continue;
+          }
+          const tm = kid(n, 'time-modification');
+          if (!tm) {
+            if (group.length) close();
+            continue;
+          }
+          const an = num(tm, 'actual-notes', 0);
+          const nn = num(tm, 'normal-notes', 0);
+          if (!(an > 0 && nn > 0) || an === nn) continue;
+          const k = `${an}:${nn}`;
+          if (group.length && k !== key) close();
+          key = k;
+          actual = an;
+          group.push(n);
+          // 書かれた音価（四分音符単位）
+          const ty = txt(n, 'type');
+          let q = ty && TYPE_Q[ty] !== undefined ? TYPE_Q[ty] * (2 - Math.pow(0.5, kids(n, 'dot').length)) : (num(n, 'duration', 0) / divs) * (an / nn);
+          sum += q;
+          minQ = Math.min(minQ, q);
+          // 書かれた音価の合計 ÷ actual が 1つの音価（組の中の音より短くない）になったら1組
+          // （3連8分×3、5連16分×5、6連16分×6 など）
+          if (isPow2Value(sum / actual) && sum / actual >= minQ - 1e-6) close();
+        }
+        if (group.length) close();
+      }
+    }
+  }
+  return added;
 }
 
 function timewiseToPartwise(doc: Document): Document {
@@ -381,16 +476,24 @@ export function extractParts(doc: Document, partIds: string[]): Document {
 }
 
 /** 小節の中での位置（4分音符 = 1）ごとに、テンポを指定している要素を集める */
-function tempoMarks(measure: Element, divisions: number): { q: number; el: Element }[] {
-  const out: { q: number; el: Element }[] = [];
+/** 全パートに効く再生の指示：テンポと、D.S.・D.C.・Coda・Fine などの行き先 */
+const PLAYBACK_SOUND_ATTRS = ['tempo', 'segno', 'coda', 'dalsegno', 'dacapo', 'tocoda', 'fine'];
+const soundKinds = (c: Element): string[] => {
+  const snd = c.tagName === 'sound' ? c : kid(c, 'sound');
+  return snd ? PLAYBACK_SOUND_ATTRS.filter((a) => snd.hasAttribute(a)) : [];
+};
+
+function tempoMarks(measure: Element, divisions: number): { q: number; el: Element; kinds: string[] }[] {
+  const out: { q: number; el: Element; kinds: string[] }[] = [];
   let pos = 0;
   for (const c of kids(measure)) {
     if (c.tagName === 'note') {
       if (!kid(c, 'chord') && !kid(c, 'grace')) pos += num(c, 'duration', 0);
     } else if (c.tagName === 'backup') pos -= num(c, 'duration', 0);
     else if (c.tagName === 'forward') pos += num(c, 'duration', 0);
-    else if ((c.tagName === 'direction' && kid(c, 'sound')?.hasAttribute('tempo')) || (c.tagName === 'sound' && c.hasAttribute('tempo'))) {
-      out.push({ q: (pos + num(c, 'offset', 0)) / divisions, el: c });
+    else if (c.tagName === 'direction' || c.tagName === 'sound') {
+      const kinds = soundKinds(c);
+      if (kinds.length) out.push({ q: (pos + num(c, 'offset', 0)) / divisions, el: c, kinds });
     }
   }
   return out;
@@ -414,8 +517,10 @@ function copyTempos(parts: Element[], target: Element) {
     kids(src, 'measure').forEach((m, i) => {
       const tm = tMeasures[i];
       if (!tm) return;
-      const marks = tempoMarks(m, sDivs[i]);
-      if (!marks.length || tempoMarks(tm, tDivs[i]).length) return;
+      // 写す先のパートにもうある種類の指示は写さない
+      const have = new Set(tempoMarks(tm, tDivs[i]).flatMap((x) => x.kinds));
+      const marks = tempoMarks(m, sDivs[i]).filter((x) => !x.kinds.some((k) => have.has(k)));
+      for (const { kinds } of marks) for (const k of kinds) have.add(k);
       for (const { q, el } of marks) {
         const c = el.cloneNode(true) as Element;
         for (const x of ['offset', 'staff', 'voice']) kid(c, x)?.remove();

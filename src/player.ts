@@ -27,6 +27,93 @@ export interface PartMix {
 
 type SoundfontInst = InstanceType<typeof Soundfont>;
 
+/**
+ * 一定間隔で呼ぶタイマー。Worker の中のタイマーは、画面を切り替えたり
+ * 別のタブ・アプリにしたりしても間引かれにくいので、再生が止まりにくい
+ */
+class Ticker {
+  private static worker?: Worker | null;
+  private static next = 1;
+  private static fns = new Map<number, () => void>();
+  private id = 0;
+  private fallback?: number;
+
+  private static getWorker(): Worker | null {
+    if (Ticker.worker !== undefined) return Ticker.worker;
+    try {
+      const src = 'const t={};onmessage=(e)=>{const[id,ms]=e.data;clearInterval(t[id]);delete t[id];if(ms>0)t[id]=setInterval(()=>postMessage(id),ms)}';
+      const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      w.onmessage = (e) => Ticker.fns.get(e.data as number)?.();
+      Ticker.worker = w;
+    } catch {
+      Ticker.worker = null;
+    }
+    return Ticker.worker;
+  }
+
+  start(fn: () => void, ms: number) {
+    this.stop();
+    const w = Ticker.getWorker();
+    if (w) {
+      this.id = Ticker.next++;
+      Ticker.fns.set(this.id, fn);
+      w.postMessage([this.id, ms]);
+    } else this.fallback = window.setInterval(fn, ms);
+  }
+
+  stop() {
+    if (this.id) {
+      Ticker.worker?.postMessage([this.id, 0]);
+      Ticker.fns.delete(this.id);
+      this.id = 0;
+    }
+    if (this.fallback) window.clearInterval(this.fallback);
+    this.fallback = undefined;
+  }
+}
+
+/** iPhone・iPad で、画面を消したり別のアプリにしても音が続くようにする（無音の音声を流しておく） */
+class BackgroundKeeper {
+  private el?: HTMLAudioElement;
+  start() {
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession) nav.audioSession.type = 'playback';
+    } catch {
+      /* noop */
+    }
+    if (!this.el) {
+      // 1秒の無音の WAV
+      const rate = 8000;
+      const n = rate;
+      const buf = new ArrayBuffer(44 + n);
+      const v = new DataView(buf);
+      const w = (o: number, t: string) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+      w(0, 'RIFF');
+      v.setUint32(4, 36 + n, true);
+      w(8, 'WAVEfmt ');
+      v.setUint32(16, 16, true);
+      v.setUint16(20, 1, true);
+      v.setUint16(22, 1, true);
+      v.setUint32(24, rate, true);
+      v.setUint32(28, rate, true);
+      v.setUint16(32, 1, true);
+      v.setUint16(34, 8, true);
+      w(36, 'data');
+      v.setUint32(40, n, true);
+      for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+      this.el = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+      this.el.loop = true;
+      this.el.setAttribute('playsinline', '');
+      this.el.volume = 0.01;
+    }
+    void this.el.play().catch(() => undefined);
+  }
+  stop() {
+    this.el?.pause();
+  }
+}
+
 export class Player {
   ctx?: AudioContext;
   master?: GainNode;
@@ -53,7 +140,6 @@ export class Player {
   private clickBeats = 4;
   private clickNext = 0;
   private clickIndex = 0;
-  private clickTimer?: number;
   useSamples = true;
   private instruments = new Map<number, SoundfontInst | null>();
   private loading = new Map<number, Promise<SoundfontInst | null>>();
@@ -65,10 +151,19 @@ export class Player {
   private pos = 0;
   private nextIdx = 0;
   private nextBeat = 0;
-  private timer?: number;
+  private ticker = new Ticker();
+  private clickTicker = new Ticker();
+  private keeper = new BackgroundKeeper();
+  /** 再生を始める処理の番号（始める途中で止めたり、二重に始めたりしないように） */
+  private startToken = 0;
   private active: { stop: (t?: number) => void; end: number; start: number }[] = [];
-  /** 先読みする長さ（実時間の秒）。ページの描画などで画面が一瞬止まっても音が遅れないように長めに */
-  private static readonly LOOKAHEAD = 0.75;
+  /**
+   * 先読みする長さ（実時間の秒）。ページの描画などで画面が一瞬止まっても音が遅れないように長めに。
+   * 画面が見えていないとき（別のアプリ・画面オフ）はタイマーが間引かれるので、さらに長く
+   */
+  private get lookahead() {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden' ? 4 : 1.2;
+  }
   onEnd?: () => void;
   onLoadProgress?: (msg: string) => void;
 
@@ -86,7 +181,8 @@ export class Player {
   }
 
   /** MIDI(base64) と、各トラックがどのパートに属するかを読み込む */
-  load(midiB64: string, trackToPart: number[], partNames: string[]) {
+  /** warp：MIDI の時刻（秒）→ 本当の時刻（秒）。小節の途中のテンポ変更を直すため */
+  load(midiB64: string, trackToPart: number[], partNames: string[], warp?: (sec: number) => number) {
     const wasPlaying = this.playing;
     const pos = this.position;
     if (wasPlaying) this.pause();
@@ -100,7 +196,11 @@ export class Player {
       part: trackToPart[i] ?? i,
     }));
     midi.tracks.forEach((t, ti) => {
-      for (const n of t.notes) this.notes.push({ time: n.time, dur: n.duration, midi: n.midi, vel: n.velocity, track: ti });
+      for (const n of t.notes) {
+        const time = warp ? warp(n.time) : n.time;
+        const end = warp ? warp(n.time + n.duration) : n.time + n.duration;
+        this.notes.push({ time, dur: Math.max(0.005, end - time), midi: n.midi, vel: n.velocity, track: ti });
+      }
     });
     this.notes.sort((a, b) => a.time - b.time);
     this.duration = this.notes.reduce((m, n) => Math.max(m, n.time + n.dur), 0);
@@ -207,9 +307,13 @@ export class Player {
 
   async play(opts: { countIn?: boolean } = {}) {
     if (this.playing || this.notes.length === 0) return;
+    const token = ++this.startToken;
     const ctx = this.ensureCtx();
-    if (ctx.state !== 'running') await ctx.resume();
+    this.keeper.start();
+    if (ctx.state !== 'running') await ctx.resume().catch(() => undefined);
     await this.loadInstruments();
+    // 準備している間に一時停止された・もう一度押された
+    if (token !== this.startToken || this.playing) return;
     if (this.pos >= this.duration - 0.01) this.pos = this.loop.a ?? 0;
     this.stopClickOnly();
     let startCtx = ctx.currentTime + 0.06;
@@ -219,16 +323,25 @@ export class Player {
     this.nextIdx = this.noteIndexAt(this.pos);
     this.nextBeat = this.beatIndexAt(this.pos);
     this.playing = true;
-    this.timer = window.setInterval(() => this.schedule(), 25);
+    this.ticker.start(() => this.schedule(), 25);
     this.schedule();
   }
 
   pause() {
+    // 準備中（音源の読み込み中など）の再生も取り消す
+    this.startToken++;
     if (!this.playing) return;
     this.pos = this.position;
     this.playing = false;
-    window.clearInterval(this.timer);
+    this.ticker.stop();
     this.stopActive();
+    if (!this.clickOnly) this.keeper.stop();
+  }
+
+  /** 画面が見えなくなった・戻ったとき：先読みを延ばす／止まった音声を戻す */
+  onVisibility() {
+    if (this.ctx && (this.playing || this.clickOnly) && this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
+    if (this.playing) this.schedule();
   }
 
   stop() {
@@ -246,8 +359,10 @@ export class Player {
   /** テンポ（元のテンポに対する倍率）を変える。再生中も止めずに切り替える */
   setTempoFactor(f: number) {
     if (f === this.tempoFactor) return;
+    // 今の位置は、変える前のテンポで求める（先に変えると位置が飛ぶ）
+    const pos = this.playing ? this.position : this.pos;
     this.tempoFactor = f;
-    this.reanchor();
+    this.reanchor(pos);
   }
 
   /** ジャンプを設定する（再生中でも次から反映） */
@@ -260,11 +375,12 @@ export class Player {
   }
 
   /** 再生中なら、まだ鳴っていない先読み分を取り消して今の位置から組み直す */
-  reanchor() {
+  reanchor(pos?: number) {
     if (!(this.playing && this.ctx && !this.countingIn)) return;
     const now = this.ctx.currentTime;
-    const pos = this.position;
-    this.stopFuture(now + 0.01);
+    pos ??= this.position;
+    // まだ鳴り始めていない音はすべて取り消して、今の位置から組み直す（二重に鳴らさない）
+    this.stopFuture(now);
     this.segs = [{ ctx: now + 0.01, pos }];
     this.nextIdx = this.noteIndexAt(pos + 1e-4);
     this.nextBeat = this.beatIndexAt(pos + 1e-4);
@@ -305,7 +421,8 @@ export class Player {
     this.clickIndex = 0;
     this.clickNext = ctx.currentTime + 0.1;
     this.clickOnly = true;
-    this.clickTimer = window.setInterval(() => this.scheduleClickOnly(), 25);
+    this.keeper.start();
+    this.clickTicker.start(() => this.scheduleClickOnly(), 25);
     this.scheduleClickOnly();
   }
 
@@ -317,12 +434,13 @@ export class Player {
   stopClickOnly() {
     if (!this.clickOnly) return;
     this.clickOnly = false;
-    window.clearInterval(this.clickTimer);
+    this.clickTicker.stop();
+    if (!this.playing) this.keeper.stop();
   }
 
   private scheduleClickOnly() {
     const ctx = this.ctx!;
-    while (this.clickNext < ctx.currentTime + 0.2) {
+    while (this.clickNext < ctx.currentTime + (document.visibilityState === 'hidden' ? 4 : 0.2)) {
       const b = this.clickIndex % this.clickBeats;
       this.click(this.clickNext, b === 0, b, this.clickBeats);
       this.clickNext += 60 / this.clickBpm;
@@ -374,7 +492,7 @@ export class Player {
   private schedule() {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
-    const horizonCtx = now + Player.LOOKAHEAD;
+    const horizonCtx = now + this.lookahead;
     const tf = this.tempoFactor;
     for (let guard = 0; guard < 16; guard++) {
       const seg = this.segs[this.segs.length - 1];

@@ -14,6 +14,7 @@ import { checkScore, fixIssue, autoFix, type Issue } from './check';
 import { respellNotes, type RespellMode } from './respell';
 import { icon, hydrateIcons } from './icons';
 import { exportScores, importScores, deliverFile } from './transfer';
+import { TimeWarp, buildTimeWarp, warpFor } from './timewarp';
 import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
 import * as ed from './editor';
 import { PRESETS, findPreset, guessPreset, transpositionLabel } from './instruments';
@@ -108,12 +109,44 @@ const settings: Settings = {
   tapPlay: false,
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
+// 表示はいつも1ページずつ（見開き・スクロールは使わない：ページめくりが軽く、再生が安定する）
+settings.mode = 'page';
+settings.spread = 'one';
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(settings));
 document.documentElement.dataset.theme = settings.theme;
 
 // ---------- 状態 ----------
 let view: ScoreView;
 let midiTk: VerovioToolkit;
+/** Verovio の時刻 ⇔ 本当の時刻（小節の途中のテンポ変更の補正） */
+let warp = new TimeWarp();
+/** 表示中の楽譜（パート譜など）の時刻の補正。表示が変わったら作り直す */
+let viewWarp = new TimeWarp();
+let viewWarpFor = '';
+function warpOf(tk: VerovioToolkit): TimeWarp {
+  if (tk !== view?.tk) return warp;
+  if (view.data !== viewWarpFor) {
+    viewWarpFor = view.data;
+    viewWarp = new TimeWarp();
+    if (view.data.includes('<score-partwise')) {
+      try {
+        viewWarp = warpFor(view.tk, parseXml(view.data));
+      } catch {
+        /* noop */
+      }
+    }
+  }
+  return viewWarp;
+}
+/** Verovio の時刻（ミリ秒）を本当の時刻へ（0 以下・不正な値はそのまま） */
+function vReal(t: number, tk: VerovioToolkit = midiTk): number {
+  return typeof t === 'number' && t > 0 && !isNaN(t) ? warpOf(tk).toReal(t) : t;
+}
+/** 本当の時刻（ミリ秒）にある要素 */
+function elementsAt<T>(tk: VerovioToolkit, ms: number): T {
+  // Verovio は音の始まりを切り上げて扱う（2142.9ms の音は 2144ms から）ので、少し後ろで調べる
+  return tk.getElementsAtTime(Math.ceil(warpOf(tk).toVerovio(ms)) + 1) as T;
+}
 const player = new Player();
 let rec: ScoreRecord | undefined;
 let fullDoc: Document | undefined;
@@ -316,42 +349,65 @@ function preparePlayback() {
   parts.forEach((p, i) => {
     for (let s = 0; s < p.staves; s++) trackToPart.push(i);
   });
-  player.load(midi, trackToPart, parts.map((p) => p.name));
-  // 拍の位置（メトロノーム用）
-  const tm = midiTk.renderToTimemap({ includeMeasures: true }) as { tstamp: number; measureOn?: string; tempo?: number }[];
+  const tm = midiTk.renderToTimemap({ includeMeasures: true }) as { tstamp: number; qstamp?: number; measureOn?: string; tempo?: number }[];
+  // 小節の途中のテンポ変更を正しい位置に（Verovio は小節の頭に置いてしまう）
+  const idIndex = new Map<string, number>();
+  if (fullDoc) for (const part of kids(fullDoc.documentElement, 'part')) kids(part, 'measure').forEach((m, i) => m.getAttribute('id') && idIndex.set(m.getAttribute('id')!, i));
+  warp = fullDoc ? buildTimeWarp(tm, fullDoc, (id) => idIndex.get(id) ?? -1) : new TimeWarp();
+  player.load(midi, trackToPart, parts.map((p) => p.name), warp.identity ? undefined : (s) => warp.toReal(s * 1000) / 1000);
+  // 拍の位置（メトロノーム用）。拍は Verovio の時刻で等分してから本当の時刻へ
   baseTempo = tm.find((e) => e.tempo)?.tempo || baseTempo;
-  const starts = tm.filter((e) => e.measureOn).map((e) => e.tstamp / 1000);
-  const beatsPer = measureBeats(starts.length);
+  const mstarts = tm.filter((e) => e.measureOn);
+  const starts = mstarts.map((e) => e.tstamp);
+  const beatsPer = measureBeats(fullDoc ? mstarts.map((e) => idIndex.get(e.measureOn!) ?? -1) : []);
   player.beatTimes = [];
   player.downbeats = new Set();
   starts.forEach((st, i) => {
-    const end = starts[i + 1] ?? (i > 0 ? st + (st - starts[i - 1]) : st + 2);
+    const end = starts[i + 1] ?? (i > 0 ? st + (st - starts[i - 1]) : st + 2000);
     const n = beatsPer[i] || 4;
-    player.downbeats.add(st);
-    for (let k = 0; k < n; k++) player.beatTimes.push(st + (k * (end - st)) / n);
+    const down = warp.toReal(st) / 1000;
+    player.downbeats.add(down);
+    player.beatTimes.push(down);
+    for (let k = 1; k < n; k++) player.beatTimes.push(warp.toReal(st + (k * (end - st)) / n) / 1000);
   });
   midiDirty = false;
   updateTempoLabel();
   applyJumps();
 }
 
-function measureBeats(count: number): number[] {
-  const out: number[] = [];
+/** 演奏順の各小節（indices：楽譜の何小節目か）の拍の数。弱起など拍子より短い小節は実際の長さから */
+function measureBeats(indices: number[]): number[] {
   const part = fullDoc && kids(fullDoc.documentElement, 'part')[0];
-  if (!part) return out;
+  if (!part) return [];
+  const per: number[] = [];
   let beats = 4;
   let beatType = 4;
+  let divs = 1;
   for (const m of kids(part, 'measure')) {
     for (const a of kids(m, 'attributes')) {
+      if (kid(a, 'divisions')) divs = num(a, 'divisions', divs) || 1;
       const t = kid(a, 'time');
       if (t) {
         beats = num(t, 'beats', 4);
         beatType = num(t, 'beat-type', 4);
       }
     }
-    out.push(beatType === 8 && beats % 3 === 0 && beats > 3 ? beats / 3 : beats);
+    const compound = beatType === 8 && beats % 3 === 0 && beats > 3;
+    const n = compound ? beats / 3 : beats;
+    const beatQ = compound ? 1.5 : 4 / beatType;
+    // 実際の小節の長さ
+    let pos = 0;
+    let len = 0;
+    for (const el of Array.from(m.children)) {
+      if (el.tagName === 'note' && !kid(el, 'chord') && !kid(el, 'grace')) pos += num(el, 'duration', 0);
+      else if (el.tagName === 'backup') pos -= num(el, 'duration', 0);
+      else if (el.tagName === 'forward') pos += num(el, 'duration', 0);
+      len = Math.max(len, pos);
+    }
+    const lenQ = len / divs;
+    per.push(lenQ > 0 && lenQ < n * beatQ - 1e-6 ? Math.max(1, Math.round(lenQ / beatQ)) : n);
   }
-  return out.slice(0, count);
+  return indices.map((i) => per[i] ?? 4);
 }
 
 function updatePageIndicator() {
@@ -862,6 +918,8 @@ async function togglePlay() {
   player.setTempoFactor(tempoFactor);
   await player.play({ countIn: settings.countIn });
   updatePlayButton();
+  // 準備中に止められた・別の操作で始め直された
+  if (!player.playing) return;
   void requestWakeLock();
   cancelAnimationFrame(rafId);
   const tick = () => {
@@ -882,7 +940,7 @@ function updateCursor() {
   if (Math.abs(ms - lastCursorMs) < 15) return;
   lastCursorMs = ms;
   try {
-    const els = view.tk.getElementsAtTime(ms) as { notes?: string[]; measure?: string; page?: number };
+    const els = elementsAt<{ notes?: string[]; measure?: string; page?: number }>(view.tk, ms);
     view.setHighlighted(els.notes || [], settings.follow && !editing, els.measure);
     if (settings.keyBadge && els.measure) updateKeyChip(viewMeasureIndex(els.measure));
     updatePageIndicator();
@@ -898,9 +956,42 @@ function updatePlayButton() {
   $('#focus-play').innerHTML = ic;
   $('#btn-play').setAttribute('aria-label', player.playing ? '一時停止' : '再生');
   document.body.classList.toggle('is-playing', player.playing);
+  updateMediaSession();
   if (!player.playing) {
     cancelAnimationFrame(rafId);
     if (!player.clickOnly) $('#beat-dots').innerHTML = '';
+  }
+}
+
+/** ロック画面・イヤホンのボタンで操作できるように（バックグラウンド再生） */
+let mediaSessionReady = false;
+function updateMediaSession() {
+  const ms = (navigator as Navigator & { mediaSession?: MediaSession }).mediaSession;
+  if (!ms) return;
+  try {
+    if (!mediaSessionReady) {
+      mediaSessionReady = true;
+      const h = (a: MediaSessionAction, f: () => void) => {
+        try {
+          ms.setActionHandler(a, f);
+        } catch {
+          /* 対応していない操作 */
+        }
+      };
+      h('play', () => !player.playing && void togglePlay());
+      h('pause', () => player.playing && void togglePlay());
+      h('stop', () => {
+        player.stop();
+        updatePlayButton();
+      });
+      h('seekbackward', () => seekMs((player.position - 5) * 1000));
+      h('seekforward', () => seekMs((player.position + 5) * 1000));
+      h('previoustrack', () => seekMs((player.loop.a ?? 0) * 1000));
+    }
+    if (rec && (player.playing || player.clickOnly)) ms.metadata = new MediaMetadata({ title: rec.title, artist: 'FumenLive' });
+    ms.playbackState = player.playing || player.clickOnly ? 'playing' : 'paused';
+  } catch {
+    /* noop */
   }
 }
 
@@ -942,10 +1033,7 @@ function updateTempoLabel() {
 /** 今の位置の小節の拍数（メトロノームだけ鳴らすとき） */
 function beatsAtCursor(): number {
   if (settings.clickBeats) return settings.clickBeats;
-  const beats = measureBeats(100000);
-  if (!beats.length) return 4;
-  const mi = Math.max(0, selectedMeasureIndex());
-  return beats[Math.min(mi, beats.length - 1)] || 4;
+  return measureBeats([Math.max(0, selectedMeasureIndex())])[0] || 4;
 }
 
 async function toggleClickOnly(on = !player.clickOnly) {
@@ -1023,6 +1111,8 @@ function releaseWakeLock() {
 }
 
 function updateLoopButtons() {
+  // 再生中なら、先読みした音を新しい反復の範囲で組み直す
+  player.reanchor();
   $('#btn-loop-a').classList.toggle('active', player.loop.a !== undefined);
   $('#btn-loop-b').classList.toggle('active', player.loop.b !== undefined);
 }
@@ -1040,13 +1130,13 @@ function timeOf(id: string): number {
   // 見つからない要素は 0 が返ることがあるので、0 のときは表示中の楽譜でも確かめる
   if (t === undefined || !(t > 0)) {
     try {
-      const v = view.tk.getTimeForElement(id) as number;
-      if (v > 0 || t === undefined || !(t >= 0)) t = v;
+      const v = vReal(view.tk.getTimeForElement(id) as number, view.tk);
+      if (v > 0 || t === undefined || !(t >= 0)) return v === undefined || v < 0 || isNaN(v) ? -1 : v;
     } catch {
       /* noop */
     }
   }
-  return t === undefined || t < 0 || isNaN(t) ? -1 : t;
+  return t === undefined || t < 0 || isNaN(t) ? -1 : vReal(t);
 }
 
 function seekMs(t: number) {
@@ -1102,7 +1192,7 @@ function measureStartMs(m: Element): number {
   // 小節そのものの時刻がいちばん確か（休符だけの小節も正しく取れる）
   try {
     const t = view.tk.getTimeForElement(m.id) as number;
-    if (typeof t === 'number' && t >= 0 && !isNaN(t)) return t;
+    if (typeof t === 'number' && t >= 0 && !isNaN(t)) return vReal(t, view.tk);
   } catch {
     /* noop */
   }
@@ -1119,7 +1209,7 @@ function measureStartMs(m: Element): number {
 function measureEndMs(startMs: number): number {
   const at = (t: number) => {
     try {
-      return (midiTk.getElementsAtTime(Math.round(t)) as { measure?: string }).measure || undefined;
+      return elementsAt<{ measure?: string }>(midiTk, t).measure || undefined;
     } catch {
       return undefined;
     }
@@ -1261,7 +1351,7 @@ function measureIndexStartMs(idx: number): number {
   if (mid) {
     try {
       const t = midiTk.getTimeForElement(mid) as number;
-      if (typeof t === 'number' && t > 0 && !isNaN(t)) return t;
+      if (typeof t === 'number' && t > 0 && !isNaN(t)) return vReal(t);
     } catch {
       /* noop */
     }
@@ -1296,7 +1386,7 @@ function measureNumAt(ms: number): string {
   if (!fullDoc) return '';
   preparePlayback();
   try {
-    const id = (midiTk.getElementsAtTime(Math.round(ms) + 1) as { measure?: string }).measure;
+    const id = elementsAt<{ measure?: string }>(midiTk, ms + 1).measure;
     if (id) {
       const m = fullDoc.querySelector(`measure[id="${CSS.escape(id)}"]`);
       if (m?.getAttribute('number')) return m.getAttribute('number')!;
@@ -1321,7 +1411,7 @@ function goToMeasure(num: string): boolean {
   const t = measureIndexStartMs(measureIndexOf(num));
   if (t < 0) return false;
   try {
-    const els = view.tk.getElementsAtTime(Math.round(t) + 1) as { page?: number };
+    const els = elementsAt<{ page?: number }>(view.tk, t + 1);
     if (els.page && els.page > 0) view.goToPage(els.page);
   } catch {
     /* noop */
@@ -1791,7 +1881,6 @@ function openSettings() {
   $<HTMLInputElement>('#set-wakelock').checked = settings.wakeLock;
   $<HTMLSelectElement>('#set-omr-mode').value = settings.omrMode;
   $<HTMLInputElement>('#set-follow').checked = settings.follow;
-  $<HTMLSelectElement>('#set-spread').value = settings.spread;
   $('#set-omr-result').textContent = '';
   const dlg = $<HTMLDialogElement>('#dlg-settings');
   dlg.showModal();
@@ -1802,12 +1891,10 @@ function openSettings() {
     settings.wakeLock = $<HTMLInputElement>('#set-wakelock').checked;
     settings.omrMode = $<HTMLSelectElement>('#set-omr-mode').value as Settings['omrMode'];
     settings.follow = $<HTMLInputElement>('#set-follow').checked;
-    settings.spread = $<HTMLSelectElement>('#set-spread').value as Settings['spread'];
     saveSettings();
     if (settings.wakeLock) void requestWakeLock();
     else releaseWakeLock();
     player.useSamples = settings.samples;
-    view.opts.spread = settings.spread;
     refresh(true);
   };
 }
@@ -1993,7 +2080,6 @@ function bindUi() {
     e.stopPropagation();
     toggleSheet('sheet-view');
   };
-  for (const b of $$('#seg-mode [data-mode]')) b.addEventListener('click', () => setMode(b.dataset.mode as Settings['mode']));
   $('#zoom-in2').onclick = () => zoomBy(5);
   $('#zoom-out2').onclick = () => zoomBy(-5);
   $('#btn-zoom-in').onclick = () => zoomBy(5);
@@ -2415,6 +2501,7 @@ function bindUi() {
   };
   window.addEventListener('beforeunload', () => void saveNow());
   document.addEventListener('visibilitychange', () => {
+    player.onVisibility();
     if (document.visibilityState === 'hidden') void saveNow();
     else void requestWakeLock();
   });
@@ -2559,7 +2646,7 @@ function showHarmony(ms: number, force: boolean) {
   let ids: string[] = [];
   let measureId: string | undefined;
   try {
-    const els = midiTk.getElementsAtTime(Math.round(ms) + 1) as { notes?: string[]; measure?: string };
+    const els = elementsAt<{ notes?: string[]; measure?: string }>(midiTk, ms + 1);
     ids = els.notes || [];
     measureId = els.measure;
   } catch {
@@ -2673,7 +2760,6 @@ function closeSheets() {
 }
 
 function syncViewSheet() {
-  for (const b of $$('#seg-mode [data-mode]')) b.classList.toggle('active', b.dataset.mode === settings.mode);
   for (const b of $$('#seg-theme [data-theme]')) b.classList.toggle('active', b.dataset.theme === settings.theme);
   for (const b of $$('#seg-names-pitch [data-np]'))
     b.classList.toggle('active', settings.noteNames !== 'off' && (b.dataset.np === 'concert') === settings.noteNamesConcert);
@@ -2683,15 +2769,6 @@ function syncViewSheet() {
   $<HTMLInputElement>('#set-harmony').checked = settings.harmony;
   $('#btn-harmony').hidden = !settings.harmony;
   $('#zoom-value').textContent = `${settings.zoom}%`;
-}
-
-function setMode(mode: Settings['mode']) {
-  settings.mode = mode;
-  view.opts.mode = mode;
-  document.body.classList.toggle('mode-scroll', mode === 'scroll');
-  saveSettings();
-  syncViewSheet();
-  view.relayout();
 }
 
 function zoomBy(d: number) {

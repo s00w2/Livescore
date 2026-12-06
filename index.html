@@ -357,10 +357,6 @@
 
     <div id="sheet-view" class="sheet" hidden>
       <div class="sheet-head"><strong>表示</strong><button data-close-sheet aria-label="閉じる" data-icon="x"></button></div>
-      <div class="seg" id="seg-mode">
-        <button data-mode="page" data-icon="page"><span>ページめくり</span></button>
-        <button data-mode="scroll" data-icon="scroll"><span>スクロール</span></button>
-      </div>
       <div class="zoom-row">
         <span>大きさ</span>
         <button id="zoom-out2" aria-label="縮小" data-icon="minus"></button>
@@ -445,14 +441,7 @@
         <label class="check"><input type="checkbox" id="set-samples" /> 楽器のサンプル音源で再生（オフにすると簡易音源・オフラインでも可）</label>
         <label class="check"><input type="checkbox" id="set-multirest" /> パート譜で連続する休みを複数小節休符にまとめる</label>
         <label class="check"><input type="checkbox" id="set-wakelock" /> 楽譜を開いている間は画面を暗くしない（タブレットを譜面台に置くとき）</label>
-        <label class="check"><input type="checkbox" id="set-follow" /> 再生中に自動でページをめくる／スクロールする</label>
-        <label class="field">見開き表示
-          <select id="set-spread">
-            <option value="auto">自動（横長の画面で2ページ）</option>
-            <option value="one">1ページ</option>
-            <option value="two">2ページ</option>
-          </select>
-        </label>
+        <label class="check"><input type="checkbox" id="set-follow" /> 再生中に自動でページをめくる</label>
         <div class="dlg-actions">
           <button value="ok" class="primary">閉じる</button>
         </div>
@@ -481,6 +470,7 @@
           <li><b>タップで自動演奏</b>：下の手のマークをオンにすると、楽譜をタップした小節からすぐ再生します（オフのときはタップで小節のメニュー）。</li>
           <li><b>セーブポイント</b>：小節をタップして「保存」（またはページ番号をタップ →「今の小節を保存」）。名前を付けた小節に、ページ番号のメニューからすぐ移動できます。</li>
           <li><b>ジャンプ</b>：小節をタップして「ここから跳ぶ」、またはページ番号のメニューで「12 小節の後 → 30 小節へ」のように設定すると、再生中にその小節の後で自動的に跳びます（D.S.・Coda やカットの練習に）。チェックを外すと一時的に止められます。</li>
+          <li><b>バックグラウンド再生</b>：再生中に画面を消したり別のアプリに切り替えても音は続きます。ロック画面やイヤホンのボタンで再生・一時停止できます（iPhone・iPad は消音スイッチがオンでも鳴ります）。</li>
           <li><b>保存</b>：楽譜はこの端末のブラウザに自動保存されます（☰ ライブラリ）。</li>
           <li><b>別の端末へ移す</b>：メニュー「この曲を書き出す」または「ライブラリをまとめて書き出す」で .fumenlive ファイルを作り（スマホ・iPad では AirDrop などで送れます）、別の端末でメニュー「書き出したデータを読み込む」（またはファイルをドロップ）。原本の画像・パートや移調の設定・セーブポイント・ジャンプもいっしょに移ります。同じ曲は新しい方が残ります。</li>
         </ul>
