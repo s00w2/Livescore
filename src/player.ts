@@ -3,7 +3,7 @@ import { Midi } from '@tonejs/midi';
 import { Soundfont } from 'smplr';
 import { GM_NAMES } from './instruments';
 
-interface NoteEv {
+export interface NoteEv {
   time: number; // 楽譜上の秒（元テンポ）
   dur: number;
   midi: number;
@@ -26,6 +26,20 @@ export interface PartMix {
 }
 
 type SoundfontInst = InstanceType<typeof Soundfont>;
+
+/**
+ * smplr の楽器は、先の時刻の音を「0.2秒前になったら」画面のタイマーで鳴らす仕組みを持っている。
+ * そのため画面の描画などで0.2秒以上止まると音が遅れて詰まったり、バックグラウンドで途切れたりする。
+ * 自前で先読みしているので、受け取った音はすぐ Web Audio に予約させる
+ */
+const immediateScheduler = {
+  schedule(event: unknown, callback: (e: never) => void) {
+    callback(event as never);
+    return () => undefined;
+  },
+  stop() {},
+};
+let noteSerial = 0;
 
 /**
  * 一定間隔で呼ぶタイマー。Worker の中のタイマーは、画面を切り替えたり
@@ -176,13 +190,27 @@ export class Player {
       comp.threshold.value = -18;
       comp.ratio.value = 4;
       this.master.connect(comp).connect(this.ctx.destination);
+      // iPhone では電話・Siri・ほかのアプリの音で止められる（interrupted）ことがある。戻せるときは戻す
+      const ctx = this.ctx;
+      ctx.addEventListener('statechange', () => {
+        if ((this.playing || this.clickOnly) && ctx.state !== 'running' && ctx.state !== 'closed') void ctx.resume().catch(() => undefined);
+      });
     }
     return this.ctx;
   }
 
   /** MIDI(base64) と、各トラックがどのパートに属するかを読み込む */
   /** warp：MIDI の時刻（秒）→ 本当の時刻（秒）。小節の途中のテンポ変更を直すため */
-  load(midiB64: string, trackToPart: number[], partNames: string[], warp?: (sec: number) => number) {
+  load(
+    midiB64: string,
+    trackToPart: number[],
+    partNames: string[],
+    warp?: (sec: number) => number,
+    transform?: (notes: NoteEv[]) => NoteEv[],
+    /** パートが打楽器か（楽譜から判定）。MIDI の10チャンネル目だけで決めると、
+     *  チャンネルを順番に振る楽譜では10番目の管楽器が打楽器の音になってしまう */
+    partPercussion?: boolean[],
+  ) {
     const wasPlaying = this.playing;
     const pos = this.position;
     if (wasPlaying) this.pause();
@@ -192,7 +220,7 @@ export class Player {
     this.tracks = midi.tracks.map((t, i) => ({
       name: t.name || partNames[trackToPart[i] ?? 0] || `Track ${i + 1}`,
       program: t.instrument.number,
-      percussion: t.instrument.percussion || t.channel === 9,
+      percussion: partPercussion ? !!partPercussion[trackToPart[i] ?? i] : t.instrument.percussion || t.channel === 9,
       part: trackToPart[i] ?? i,
     }));
     midi.tracks.forEach((t, ti) => {
@@ -202,6 +230,7 @@ export class Player {
         this.notes.push({ time, dur: Math.max(0.005, end - time), midi: n.midi, vel: n.velocity, track: ti });
       }
     });
+    if (transform) this.notes = transform(this.notes);
     this.notes.sort((a, b) => a.time - b.time);
     this.duration = this.notes.reduce((m, n) => Math.max(m, n.time + n.dur), 0);
     const nParts = Math.max(partNames.length, ...this.tracks.map((t) => t.part + 1));
@@ -255,7 +284,7 @@ export class Player {
     if (this.loading.has(program)) return this.loading.get(program)!;
     const pr = (async () => {
       try {
-        const sf = Soundfont(ctx, { instrument: GM_NAMES[program] || 'acoustic_grand_piano', kit: 'MusyngKite' });
+        const sf = Soundfont(ctx, { instrument: GM_NAMES[program] || 'acoustic_grand_piano', kit: 'MusyngKite', scheduler: immediateScheduler } as Parameters<typeof Soundfont>[1]);
         const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 20000));
         await Promise.race([sf.load, timeout]);
         this.instruments.set(program, sf);
@@ -576,7 +605,8 @@ export class Player {
       const m = this.mix[tr.part];
       const audible = m && !m.muted && (!anySolo || m.solo);
       if (!audible) return;
-      const stop = inst.start({ note: midi, velocity: Math.round(vel * 127 * (m.volume / 0.8)), time: when, duration: dur });
+      // stopId は1音ごとに別にする（同じ高さで鳴っている別の音まで止めないように）
+      const stop = inst.start({ note: midi, velocity: Math.round(vel * 127 * (m.volume / 0.8)), time: when, duration: dur, stopId: `n${++noteSerial}` });
       this.active.push({ stop: (t?: number) => stop(t), end: when + dur + 1, start: when });
       return;
     }

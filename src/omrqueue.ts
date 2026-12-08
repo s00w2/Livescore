@@ -4,7 +4,7 @@
 // - 読み取り中も、ほかの楽譜を見たり再生したりできる
 // - 1ページ読むごとにライブラリへ保存するので、アプリを閉じても次に開いたとき続きから再開する
 import { listScores, getScore, saveScore, deleteScore, newScoreId, type ScoreRecord, type SourceFile } from './library';
-import { pdfToImages, imageFileToPage, recognizePage, findServer, type PageImage, type OmrReport } from './omr';
+import { pdfToImages, imageFileToPage, recognizePage, findServer, isTransient, type PageImage, type OmrReport } from './omr';
 import { parseXml, serialize, normalize, mergeScores, setTitle, kids } from './musicxml';
 import { autoFix } from './check';
 
@@ -19,6 +19,8 @@ export interface OmrJob {
   /** 読み取れなかったページ（1始まり） */
   failed: number[];
   message?: string;
+  /** サーバーにつながらない・通信が切れたので、つながるのを待っている */
+  waiting?: boolean;
 }
 
 export type JobRecord = ScoreRecord & { omrJob: OmrJob };
@@ -39,7 +41,33 @@ export class OmrQueue {
   private currentId = '';
   /** 今のページの状況（表示用） */
   detail = '';
-  constructor(private ev: QueueEvents = {}) {}
+  private retryTimer = 0;
+  private retryCount = 0;
+  constructor(private ev: QueueEvents = {}) {
+    // 電波が戻った・アプリに戻ってきたら、待っている読み取りをすぐ再開
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => this.kick());
+      document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && this.kick());
+    }
+  }
+
+  /** 待っている曲があれば、すぐに続きを試す */
+  kick() {
+    if (this.running) return;
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    void this.run();
+  }
+
+  /** つながらなかったときは、間をあけて自動でやり直す（10秒→20秒→…最大2分） */
+  private scheduleRetry() {
+    window.clearTimeout(this.retryTimer);
+    const ms = Math.min(120000, 10000 * 2 ** this.retryCount++);
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = 0;
+      void this.run();
+    }, ms);
+  }
 
   get busy() {
     return this.running;
@@ -71,7 +99,8 @@ export class OmrQueue {
       ids.push(r.id);
     }
     this.ev.onChange?.();
-    void this.run();
+    this.retryCount = 0;
+    this.kick();
     return ids;
   }
 
@@ -80,14 +109,18 @@ export class OmrQueue {
     for (const r of await listScores()) {
       const j = (r as JobRecord).omrJob;
       if (!j) continue;
-      if (j.state === 'running' || (retryErrors && j.state === 'error')) {
+      if (j.state === 'running' || (retryErrors && (j.state === 'error' || j.waiting))) {
+        // やり直すときは、読めなかったページももう一度読む
+        if (retryErrors) j.failed = [];
         j.state = 'queued';
         j.message = undefined;
+        j.waiting = false;
         await saveScore(r, true);
       }
     }
     this.ev.onChange?.();
-    void this.run();
+    this.retryCount = 0;
+    this.kick();
   }
 
   /** 読み取りを取り消す（その曲は削除される） */
@@ -112,8 +145,12 @@ export class OmrQueue {
         const next = (await this.jobs()).find((r) => r.omrJob.state === 'queued');
         if (!next) break;
         const ok = await this.process(next);
-        // サーバーにつながらないときは、残りも待たせておく
-        if (!ok) break;
+        // サーバーにつながらないときは、残りも待たせておき、しばらくしてから自動でやり直す
+        if (!ok) {
+          this.scheduleRetry();
+          break;
+        }
+        this.retryCount = 0;
       }
     } finally {
       this.running = false;
@@ -161,13 +198,9 @@ export class OmrQueue {
       // 2. サーバーを探す
       say('OMRサーバーを探しています…');
       const srv = await findServer();
-      if (!srv.ok) {
-        job.state = 'error';
-        job.message = srv.message;
-        await this.save(r);
-        this.ev.onError?.(r, srv.message);
-        return false;
-      }
+      if (!srv.ok) return await this.wait(r, srv.message);
+      job.waiting = false;
+      job.message = undefined;
       // 3. 1ページずつ読む（読んだら保存＝途中から再開できる）
       const total = job.pages.length;
       for (let i = 0; i < total; i++) {
@@ -175,14 +208,26 @@ export class OmrQueue {
         const src = r.sources![i];
         const page: PageImage = { blob: src.blob, url: '', width: 0, height: 0, label: src.name };
         say(`${i + 1} / ${total} ページ目`);
-        try {
-          const { xml, report } = await recognizePage(page, (m) => say(`${i + 1} / ${total} ページ目：${m}`), signal, job.mode);
-          job.pages[i] = xml;
-          job.reports[i] = report;
-        } catch (e) {
-          if ((e as Error).name === 'AbortError') throw e;
-          console.error(e);
-          job.failed.push(i + 1);
+        // 認識に失敗したページは、もう1度だけ読み直す。通信の問題なら、つながるまで待つ
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const { xml, report } = await recognizePage(page, (m) => say(`${i + 1} / ${total} ページ目：${m}`), signal, job.mode);
+            job.pages[i] = xml;
+            job.reports[i] = report;
+            break;
+          } catch (e) {
+            if ((e as Error).name === 'AbortError') throw e;
+            console.error(e);
+            if (isTransient(e)) {
+              await this.save(r);
+              return await this.wait(r, (e as Error).message);
+            }
+            if (attempt >= 1) {
+              job.failed.push(i + 1);
+              break;
+            }
+            say(`${i + 1} / ${total} ページ目：もう一度読み取っています…`);
+          }
         }
         await this.save(r);
       }
@@ -215,6 +260,19 @@ export class OmrQueue {
       this.ev.onError?.(r, job.message);
       return true;
     }
+  }
+
+  /** サーバーにつながるまで待つ（読んだページは保存済みなので、続きから再開する）。false を返す */
+  private async wait(r: JobRecord, message: string): Promise<false> {
+    const job = r.omrJob;
+    const first = !job.waiting;
+    job.state = 'queued';
+    job.waiting = true;
+    job.message = message;
+    await this.save(r);
+    // 知らせるのは最初の1回だけ
+    if (first) this.ev.onError?.(r, message);
+    return false;
   }
 
   /** 読み取ったページをつないで楽譜にする。できなければ空文字 */
@@ -267,6 +325,7 @@ export function pendingJob(r: ScoreRecord | undefined): OmrJob | undefined {
 /** 一覧に出す短い説明 */
 export function jobLabel(j: OmrJob): string {
   if (j.state === 'error') return '読み取りエラー';
+  if (j.waiting) return 'サーバー待ち（自動で再開）';
   if (j.state === 'queued') return j.converted && j.pages.some((x) => x !== null) ? `再開待ち（${j.pages.filter((x) => x !== null).length}/${j.pages.length}ページ）` : '読み取り待ち';
   if (!j.converted) return '準備中…';
   const done = j.pages.filter((x) => x !== null).length + j.failed.length;

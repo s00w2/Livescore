@@ -42,6 +42,8 @@ export class ScoreView {
   private selected?: string;
   onPageChange?: () => void;
   onRendered?: () => void;
+  /** レイアウトが変わるたびに増える（ページ一覧の画像を作り直すため） */
+  layoutVersion = 0;
   /** 1ページ描画するたびに呼ばれる（実音の調の表示などを書き足す） */
   onPageRendered?: (div: HTMLElement) => void;
 
@@ -106,6 +108,7 @@ export class ScoreView {
     this.tk.setOptions(this.verovioOptions());
     const ok = this.tk.loadData(data);
     this.svgCache.clear();
+    this.layoutVersion++;
     if (!ok) throw new Error('楽譜を読み込めませんでした（形式を確認してください）');
     this.pageCount = this.tk.getPageCount();
     if (!keepPage) this.page = 1;
@@ -122,6 +125,7 @@ export class ScoreView {
     this.tk.setOptions(this.verovioOptions());
     this.tk.loadData(this.data);
     this.svgCache.clear();
+    this.layoutVersion++;
     this.pageCount = this.tk.getPageCount();
     if (anchor) {
       const p = this.tk.getPageWithElement(anchor);
@@ -170,6 +174,7 @@ export class ScoreView {
         this.el.appendChild(div);
         this.pageEls.push(div);
         if (div.dataset.page) this.onPageRendered?.(div);
+        this.fitPage(div);
       }
     } else {
       // スクロール：ページの枠だけ作って見えたら描画
@@ -211,6 +216,36 @@ export class ScoreView {
       this.svgCache.set(p, svg);
     }
     return svg;
+  }
+
+  /**
+   * 1段（全パートの段）がページの高さに入りきらないとき、Verovio は下にはみ出して描く。
+   * はみ出すときは、ページ全体を縮めて画面に収める（Newzik のようにいつもページ全体が見えるように）
+   */
+  private fitPage(div: HTMLElement) {
+    const svg = div.querySelector('svg');
+    if (!svg) return;
+    svg.style.transform = '';
+    const content = svg.querySelector('.page-margin') || svg.querySelector('g');
+    if (!content) return;
+    const box = svg.getBoundingClientRect();
+    const c = content.getBoundingClientRect();
+    const need = c.bottom - box.top + 8;
+    if (box.height > 0 && need > box.height + 2) {
+      const k = Math.max(0.4, box.height / need);
+      svg.style.transformOrigin = 'top center';
+      svg.style.transform = `scale(${k.toFixed(4)})`;
+    }
+  }
+
+  /** ページ一覧用の小さな画像（SVG を img で表示するので、画面の要素が増えず軽い） */
+  pageImage(p: number): string {
+    let svg = this.svgOf(p);
+    const w = svg.match(/<svg[^>]*?\swidth="([\d.]+)px"/)?.[1];
+    const h = svg.match(/<svg[^>]*?\sheight="([\d.]+)px"/)?.[1];
+    if (w && h && !/^<svg[^>]*viewBox/.test(svg.slice(svg.indexOf('<svg')))) svg = svg.replace('<svg', `<svg viewBox="0 0 ${w} ${h}"`);
+    if (!/xmlns="http:\/\/www.w3.org\/2000\/svg"/.test(svg)) svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    return URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
   }
 
   /** 次のページ（と前のページ）を手の空いたときに描いておく */

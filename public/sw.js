@@ -2,7 +2,7 @@
 // - index.html はネットワーク優先（更新をすぐ反映）
 // - JS/CSS/WASM 等はキャッシュ優先（ファイル名にハッシュが付くため）
 // - 楽器の音源（smpldsnds / gleitz）もキャッシュしてオフライン再生できるようにする
-const CACHE = 'fumenlive-v2';
+const CACHE = 'fumenlive-v3';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/index.html', '/icon.svg', '/apple-touch-icon.png', '/icon-192.png', '/manifest.webmanifest'])).then(() => self.skipWaiting()));

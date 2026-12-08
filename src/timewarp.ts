@@ -108,11 +108,16 @@ export class TimeWarp {
  * timemap（Verovio が反復も展開した演奏順の時刻表）と楽譜から、時刻の対応を作る。
  * measureIndexOf：Verovio の小節 id → 楽譜の何小節目（0始まり）
  */
-export function buildTimeWarp(tm: TmEntry[], doc: Document, measureIndexOf: (id: string) => number): TimeWarp {
+export function buildTimeWarp(
+  tm: TmEntry[],
+  doc: Document,
+  measureIndexOf: (id: string) => number,
+  holds: { q0: number; q1: number; extra: number }[] = [],
+): TimeWarp {
   const changes = tempoChanges(doc);
   // 位置（四分音符）と Verovio の時刻の対応
   const pts = tm.filter((e) => typeof e.qstamp === 'number').map((e) => ({ q: e.qstamp!, v: e.tstamp }));
-  if (pts.length < 2 || !changes.size) return new TimeWarp();
+  if (pts.length < 2 || (!changes.size && !holds.length)) return new TimeWarp();
   // 演奏順に、テンポ変更の位置（曲の頭からの四分音符）を並べる
   const events: { q: number; bpm: number }[] = [];
   for (const e of tm) {
@@ -120,25 +125,32 @@ export function buildTimeWarp(tm: TmEntry[], doc: Document, measureIndexOf: (id:
     const mi = measureIndexOf(e.measureOn);
     for (const c of changes.get(mi) || []) events.push({ q: e.qstamp + c.q, bpm: c.bpm });
   }
-  if (!events.length) return new TimeWarp();
   events.sort((a, b) => a.q - b.q);
   // 最初のテンポ（曲の頭にテンポ指定がなければ Verovio と同じもの）
   const first = tm.find((e) => e.tempo)?.tempo || 120;
-  if (events[0].q > 1e-6) events.unshift({ q: 0, bpm: first });
+  if (!events.length || events[0].q > 1e-6) events.unshift({ q: 0, bpm: first });
+  // 区切り（テンポ変更・フェルマータの始まりと終わり）ごとに、四分音符1つあたりの本当の時間（ミリ秒）
+  const bounds = Array.from(new Set([...events.map((e) => e.q), ...holds.flatMap((h) => [h.q0, h.q1])])).sort((a, b) => a - b);
+  const rate: number[] = [];
+  const cum: number[] = [0];
+  let ei = 0;
+  for (let i = 0; i < bounds.length; i++) {
+    while (ei + 1 < events.length && events[ei + 1].q <= bounds[i] + 1e-9) ei++;
+    let r = 60000 / events[ei].bpm;
+    const mid = i + 1 < bounds.length ? (bounds[i] + bounds[i + 1]) / 2 : bounds[i] + 1e-6;
+    for (const h of holds) if (mid > h.q0 && mid < h.q1) r *= (h.q1 - h.q0 + h.extra) / (h.q1 - h.q0);
+    rate.push(r);
+    if (i + 1 < bounds.length) cum.push(cum[i] + (bounds[i + 1] - bounds[i]) * r);
+  }
   // 位置 q の本当の時刻（ミリ秒）
   const realAt = (q: number) => {
-    let t = 0;
-    for (let i = 0; i < events.length; i++) {
-      const q0 = events[i].q;
-      const q1 = i + 1 < events.length ? events[i + 1].q : Infinity;
-      if (q <= q0) break;
-      t += ((Math.min(q, q1) - q0) * 60000) / events[i].bpm;
-      if (q <= q1) break;
-    }
-    return t;
+    if (q <= bounds[0]) return (q - bounds[0]) * rate[0];
+    let i = 0;
+    while (i + 1 < bounds.length && bounds[i + 1] <= q) i++;
+    return cum[i] + (q - bounds[i]) * rate[i];
   };
   // 位置の一覧（Verovio の時刻は前後の点から折れ線で求める）
-  const qs = Array.from(new Set([...pts.map((p) => p.q), ...events.map((e) => e.q)])).sort((a, b) => a - b);
+  const qs = Array.from(new Set([...pts.map((p) => p.q), ...bounds])).sort((a, b) => a - b);
   const v: number[] = [];
   const r: number[] = [];
   let j = 0;

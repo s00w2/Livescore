@@ -38,6 +38,7 @@ const P: Record<string, string> = {
   jump: '<path d="M4 17c0-6 4-10 9-10h6"/><path d="m15 3 4 4-4 4"/><path d="M4 21h4"/>',
   share: '<path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M16 6l-4-4-4 4M12 2v13"/>',
   tap: '<path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V10"/><path d="M12 10V8.5a1.5 1.5 0 0 1 3 0V11"/><path d="M15 10.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-.6a6 6 0 0 1-4.7-2.3L4.3 15.6a1.6 1.6 0 0 1 2.4-2.1L9 15.5"/><path d="M5 5.5a5 5 0 0 1 8.5-3" opacity=".55"/>',
+  grid: '<rect x="3" y="4" width="7.5" height="16" rx="1.5"/><rect x="13.5" y="4" width="7.5" height="16" rx="1.5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 };
 

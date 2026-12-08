@@ -1,6 +1,6 @@
 import './style.css';
 import { ScoreView, newToolkit, type ViewOptions } from './scoreview';
-import { Player } from './player';
+import { Player, type NoteEv } from './player';
 import {
   parseXml, serialize, normalize, readScoreFile, getParts, extractParts, applyMultiRests, mergeScores,
   setPartInstrument, renamePart, getTitle, setTitle, ensureMidiPrograms, setInitialTempo, firstTempo, kids, kid, txt, num, type PartInfo,
@@ -15,6 +15,8 @@ import { respellNotes, type RespellMode } from './respell';
 import { icon, hydrateIcons } from './icons';
 import { exportScores, importScores, deliverFile } from './transfer';
 import { TimeWarp, buildTimeWarp, warpFor } from './timewarp';
+import { forDisplay, forPlayback } from './vrvfix';
+import { expressionInfo, fermataHolds, type ExprInfo } from './playexpr';
 import { OmrQueue, pendingJob, jobLabel } from './omrqueue';
 import { webClipProfile, webClipUrl } from './webclip';
 import { addNoteNames, keyHintTable, decorateKeyHints, intervalForSemitones, type NameStyle, type DisplayTransposition, type KeyHintTable } from './notenames';
@@ -175,6 +177,8 @@ interface Settings {
   respell: RespellMode;
   keyBadge: boolean;
   tapPlay: boolean;
+  thumbs: boolean;
+  expressive: boolean;
 }
 const settings: Settings = {
   samples: true,
@@ -202,6 +206,8 @@ const settings: Settings = {
   respell: 'off',
   keyBadge: false,
   tapPlay: false,
+  thumbs: false,
+  expressive: true,
   ...JSON.parse(localStorage.getItem('settings') || '{}'),
 };
 // 表示はいつも1ページずつ（見開き・スクロールは使わない：ページめくりが軽く、再生が安定する）
@@ -218,20 +224,68 @@ let warp = new TimeWarp();
 /** 表示中の楽譜（パート譜など）の時刻の補正。表示が変わったら作り直す */
 let viewWarp = new TimeWarp();
 let viewWarpFor = '';
+type MidiTmEntry = { tstamp: number; qstamp?: number; measureOn?: string; tempo?: number; on?: string[] };
+/** 再生データ（全パート）の時刻表。表示とのずれを合わせるのに使う */
+let midiTm: MidiTmEntry[] = [];
 function warpOf(tk: VerovioToolkit): TimeWarp {
   if (tk !== view?.tk) return warp;
+  if (midiDirty && rec) preparePlayback();
   if (view.data !== viewWarpFor) {
     viewWarpFor = view.data;
     viewWarp = new TimeWarp();
-    if (view.data.includes('<score-partwise')) {
-      try {
-        viewWarp = warpFor(view.tk, parseXml(view.data));
-      } catch {
-        /* noop */
-      }
+    try {
+      viewWarp = idMatchedWarp() || (view.data.includes('<score-partwise') ? warpFor(view.tk, parseXml(view.data)) : new TimeWarp());
+    } catch {
+      /* noop */
     }
   }
   return viewWarp;
+}
+
+/**
+ * 表示中の楽譜の時刻 ⇔ 本当の時刻（再生データの時刻）を、同じ音符・小節（同じ id）どうしで結んで作る。
+ * 表示と再生で楽譜の手直しが違っても（入れ子の連符など）、カーソルが鳴っている音からずれない。
+ * 反復は、同じ id の何回目どうしを結ぶ
+ */
+function idMatchedWarp(): TimeWarp | undefined {
+  if (!midiTm.length) return undefined;
+  const occ = new Map<string, number[]>();
+  const add = (id: string | undefined, t: number) => {
+    if (!id) return;
+    let l = occ.get(id);
+    if (!l) occ.set(id, (l = []));
+    l.push(t);
+  };
+  for (const e of midiTm) {
+    const r = warp.toReal(e.tstamp);
+    add(e.measureOn, r);
+    for (const id of e.on || []) add(id, r);
+  }
+  const vt = view.tk.renderToTimemap({ includeMeasures: true }) as MidiTmEntry[];
+  const used = new Map<string, number>();
+  const pts: [number, number][] = [];
+  for (const e of vt) {
+    let best: number | undefined;
+    for (const id of [e.measureOn, ...(e.on || [])]) {
+      if (!id) continue;
+      const l = occ.get(id);
+      const k = used.get(id) || 0;
+      if (!l || k >= l.length) continue;
+      used.set(id, k + 1);
+      best ??= l[k];
+    }
+    if (best !== undefined) pts.push([e.tstamp, best]);
+  }
+  if (pts.length < 2) return undefined;
+  pts.sort((a, b) => a[0] - b[0]);
+  const v: number[] = [];
+  const r: number[] = [];
+  for (const [a, b] of pts) {
+    if (v.length && (a <= v[v.length - 1] + 1e-6 || b <= r[r.length - 1] + 1e-6)) continue;
+    v.push(a);
+    r.push(b);
+  }
+  return v.length >= 2 ? new TimeWarp(v, r) : undefined;
 }
 /** Verovio の時刻（ミリ秒）を本当の時刻へ（0 以下・不正な値はそのまま） */
 function vReal(t: number, tk: VerovioToolkit = midiTk): number {
@@ -240,7 +294,16 @@ function vReal(t: number, tk: VerovioToolkit = midiTk): number {
 /** 本当の時刻（ミリ秒）にある要素 */
 function elementsAt<T>(tk: VerovioToolkit, ms: number): T {
   // Verovio は音の始まりを切り上げて扱う（2142.9ms の音は 2144ms から）ので、少し後ろで調べる
-  return tk.getElementsAtTime(Math.ceil(warpOf(tk).toVerovio(ms)) + 1) as T;
+  const r = tk.getElementsAtTime(Math.ceil(warpOf(tk).toVerovio(ms)) + 1) as Record<string, unknown>;
+  // 反復の2回目以降は「元の id + -rend2」になり、画面の楽譜には無い。元の id に戻す
+  //（戻さないと、反復・D.S. のあとでカーソルが光らず、ページもめくられない）
+  const base = (id: string) => id.replace(/-rend\d+$/, '');
+  for (const k of Object.keys(r)) {
+    const v = r[k];
+    if (typeof v === 'string') r[k] = base(v);
+    else if (Array.isArray(v)) r[k] = [...new Set(v.map((x) => (typeof x === 'string' ? base(x) : x)))];
+  }
+  return r as T;
 }
 const player = new Player();
 let rec: ScoreRecord | undefined;
@@ -310,6 +373,8 @@ async function init() {
   // 前回の読み取りの続き
   void renderJobs();
   void omrQueue.resume();
+  // 開発時のテスト用
+  if (import.meta.env.DEV) (window as unknown as { __fl: object }).__fl = { player, view, seekMs, togglePlay, setTempoFactor, preparePlayback, elementsAt, getMidiTk: () => midiTk, cursorAt: cursorElementsAt };
   if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
@@ -377,7 +442,8 @@ function screenXml(): string {
     addNoteNames(d, settings.noteNames, settings.noteNamesConcert, disp);
   }
   if (settings.keyHint) keyTable = keyHintTable(d, disp);
-  return serialize(d);
+  // Verovio が読み違える所（8vb の線など）を、表示用のコピーで直す
+  return serialize(forDisplay(d));
 }
 
 /** 描画されたページに「実音 B♭」などを書き足す */
@@ -435,25 +501,38 @@ function refresh(keepPage = true) {
   renderParts();
   updateCompare();
   updateChecks();
+  if (!player.playing && !editing) prepareSeekSoon();
 }
 
 /** 再生データ（全パート）を作り直す */
 function preparePlayback() {
   if (!midiDirty || !rec) return;
   midiTk.setOptions({ transpose: transposeMode === 'custom' && customSemis ? String(customSemis) : '', transposeToSoundingPitch: false });
-  midiTk.loadData(fullDoc ? serialize(fullDoc) : rec.data);
+  // Verovio が実際の演奏とずらして鳴らす所（8vb・入れ子の連符・キュー音）を、再生用のコピーで直す
+  midiTk.loadData(fullDoc ? serialize(forPlayback(fullDoc)) : rec.data);
   const midi = midiTk.renderToMIDI();
   const parts = fullDoc ? getParts(fullDoc) : [];
   const trackToPart: number[] = [];
   parts.forEach((p, i) => {
     for (let s = 0; s < p.staves; s++) trackToPart.push(i);
   });
-  const tm = midiTk.renderToTimemap({ includeMeasures: true }) as { tstamp: number; qstamp?: number; measureOn?: string; tempo?: number }[];
-  // 小節の途中のテンポ変更を正しい位置に（Verovio は小節の頭に置いてしまう）
+  const tm = midiTk.renderToTimemap({ includeMeasures: true, includeRests: true }) as MidiTmEntry[];
+  midiTm = tm;
+  viewWarpFor = '';
+  // 吹くときのように：フェルマータ・スタッカート・トリル
+  const expr = fullDoc && settings.expressive ? expressionInfo(fullDoc) : undefined;
+  // 小節の途中のテンポ変更を正しい位置に（Verovio は小節の頭に置いてしまう）。フェルマータの分もここでのばす
   const idIndex = new Map<string, number>();
   if (fullDoc) for (const part of kids(fullDoc.documentElement, 'part')) kids(part, 'measure').forEach((m, i) => m.getAttribute('id') && idIndex.set(m.getAttribute('id')!, i));
-  warp = fullDoc ? buildTimeWarp(tm, fullDoc, (id) => idIndex.get(id) ?? -1) : new TimeWarp();
-  player.load(midi, trackToPart, parts.map((p) => p.name), warp.identity ? undefined : (s) => warp.toReal(s * 1000) / 1000);
+  warp = fullDoc ? buildTimeWarp(tm, fullDoc, (id) => idIndex.get(id) ?? -1, expr ? fermataHolds(tm, expr.fermata) : []) : new TimeWarp();
+  player.load(
+    midi,
+    trackToPart,
+    parts.map((p) => p.name),
+    warp.identity ? undefined : (s) => warp.toReal(s * 1000) / 1000,
+    expr && (expr.length.size || expr.trill.size) ? (notes) => applyArticulations(notes, tm, expr) : undefined,
+    fullDoc ? partPercussion(fullDoc) : undefined,
+  );
   // 拍の位置（メトロノーム用）。拍は Verovio の時刻で等分してから本当の時刻へ
   baseTempo = tm.find((e) => e.tempo)?.tempo || baseTempo;
   const mstarts = tm.filter((e) => e.measureOn);
@@ -472,6 +551,88 @@ function preparePlayback() {
   midiDirty = false;
   updateTempoLabel();
   applyJumps();
+}
+
+/** パートごとに打楽器か（打楽器の音部記号・音の高さのない音符があれば打楽器） */
+function partPercussion(doc: Document): boolean[] {
+  return kids(doc.documentElement, 'part').map((part) => {
+    for (const m of kids(part, 'measure')) {
+      for (const el of kids(m)) {
+        if (el.tagName === 'attributes') for (const c of kids(el, 'clef')) if (kid(c, 'sign')?.textContent?.trim() === 'percussion') return true;
+        if (el.tagName === 'note' && kid(el, 'unpitched')) return true;
+      }
+    }
+    return false;
+  });
+}
+
+/** スタッカートを短く、トリルを細かい交互の音にする（再生データの音を直す） */
+function applyArticulations(notes: NoteEv[], tm: MidiTmEntry[], expr: ExprInfo): NoteEv[] {
+  const pitchOf = new Map<string, number>();
+  const pitch = (id: string) => {
+    if (!pitchOf.has(id)) {
+      let pt = -1;
+      try {
+        pt = (midiTk.getMIDIValuesForElement(id) as { pitch?: number }).pitch ?? -1;
+      } catch {
+        /* noop */
+      }
+      pitchOf.set(id, pt);
+    }
+    return pitchOf.get(id)!;
+  };
+  // Verovio が返す高さは記譜の高さ（移調楽器の移調が入らない）なので、パートの移調の分を足して比べる
+  const shiftOf = new Map<string, number>();
+  if (fullDoc) {
+    for (const part of kids(fullDoc.documentElement, 'part')) {
+      let shift = 0;
+      for (const m of kids(part, 'measure')) {
+        for (const a of kids(m, 'attributes')) {
+          const tr = kid(a, 'transpose');
+          if (tr) shift = (parseInt(kid(tr, 'chromatic')?.textContent || '0', 10) || 0) + 12 * (parseInt(kid(tr, 'octave-change')?.textContent || '0', 10) || 0);
+        }
+        for (const n of kids(m, 'note')) {
+          const id = n.getAttribute('id');
+          if (id && (expr.length.has(id) || expr.trill.has(id))) shiftOf.set(id, shift);
+        }
+      }
+    }
+  }
+  // 始まりの時刻（ミリ秒・本当の時刻）→ その時刻に始まる音
+  const byTime = new Map<number, NoteEv[]>();
+  for (const n of notes) {
+    const k = Math.round(n.time * 1000);
+    for (const kk of [k - 1, k, k + 1]) {
+      let l = byTime.get(kk);
+      if (!l) byTime.set(kk, (l = []));
+      l.push(n);
+    }
+  }
+  const out: NoteEv[] = [];
+  const done = new Set<NoteEv>();
+  for (const e of tm) {
+    for (const id of e.on || []) {
+      const len = expr.length.get(id);
+      const tr = expr.trill.get(id);
+      if (len === undefined && tr === undefined) continue;
+      const pt = pitch(id);
+      const t = Math.round(warp.toReal(e.tstamp));
+      for (const n of byTime.get(t) || []) {
+        const want = [pt + (shiftOf.get(id) || 0), pt];
+        if (done.has(n) || !want.includes(n.midi) || Math.abs(n.time * 1000 - warp.toReal(e.tstamp)) > 2) continue;
+        done.add(n);
+        if (len !== undefined) n.dur = Math.max(0.05, n.dur * len);
+        if (tr !== undefined) {
+          // 1秒に12回くらいの速さで、主音から始めて交互に
+          const k = Math.max(2, Math.round(n.dur / (1 / 12)));
+          const step = n.dur / k;
+          for (let i = 1; i < k; i++) out.push({ ...n, time: n.time + i * step, dur: step * 0.95, midi: n.midi + (i % 2 ? tr : 0) });
+          n.dur = step * 0.95;
+        }
+      }
+    }
+  }
+  return out.length ? notes.concat(out) : notes;
 }
 
 /** 演奏順の各小節（indices：楽譜の何小節目か）の拍の数。弱起など拍子より短い小節は実際の長さから */
@@ -513,6 +674,7 @@ function updatePageIndicator() {
   const el = $('#page-indicator');
   if (!rec || !view.pageCount) {
     el.textContent = '';
+    $('#thumbs').hidden = true;
     return;
   }
   const p = view.currentPage();
@@ -525,6 +687,10 @@ function updatePageIndicator() {
   $<HTMLButtonElement>('#turn-next').disabled = atEnd;
   $<HTMLButtonElement>('#pn-next').disabled = atEnd;
   el.textContent = c === 2 && p + 1 <= view.pageCount ? `${p}-${p + 1} / ${view.pageCount}` : `${p} / ${view.pageCount}`;
+  if (settings.thumbs) {
+    if (thumbsVersion !== view.layoutVersion) renderThumbs();
+    else markThumb();
+  }
 }
 
 // ---------- 楽譜を開く ----------
@@ -1059,23 +1225,226 @@ async function togglePlay() {
   rafId = requestAnimationFrame(tick);
 }
 
-let lastCursorMs = -1;
+let lastCursorMs = -1e9;
 function updateCursor() {
   const pos = player.position;
   const s = Math.max(0, pos);
-  $('#time').textContent = `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  $('#progress-fill').style.transform = `scaleX(${player.duration ? Math.min(1, s / player.duration) : 0})`;
+  if (!seekDragging) showSeek(s);
   const ms = Math.round(pos * 1000);
   if (Math.abs(ms - lastCursorMs) < 15) return;
   lastCursorMs = ms;
   try {
-    const els = elementsAt<{ notes?: string[]; measure?: string; page?: number }>(view.tk, ms);
+    const els = cursorElementsAt(ms);
     view.setHighlighted(els.notes || [], settings.follow && !editing, els.measure);
     if (settings.keyBadge && els.measure) updateKeyChip(viewMeasureIndex(els.measure));
     updatePageIndicator();
     if (player.playing && !$('#harmony-card').hidden) showHarmony(ms, false);
   } catch {
     /* noop */
+  }
+}
+
+/** 表示中の楽譜にある要素の id（パート譜では、ほかのパートの音は入らない） */
+let viewIdsFor = '';
+let viewIds = new Set<string>();
+const viewHas = new Map<string, boolean>();
+/**
+ * いま鳴っている音（光らせる音）と小節。再生データ（鳴らしている音そのもの）から調べて、
+ * 表示中の楽譜にある音だけを選ぶ。表示用の楽譜で Verovio の時刻がずれる所（入れ子の連符など）でも、
+ * 光る音が鳴っている音と必ず同じになる
+ */
+function cursorElementsAt(ms: number): { notes?: string[]; measure?: string } {
+  if (midiDirty && rec) preparePlayback();
+  if (viewIdsFor !== view.data) {
+    viewIdsFor = view.data;
+    viewIds = new Set(Array.from(view.data.matchAll(/\sid="([^"]+)"/g), (m) => m[1]));
+    viewHas.clear();
+  }
+  // 反復を展開した2回目以降の音は Verovio が別の id を付けるので、表示中の楽譜に聞いて確かめる（結果は覚えておく）
+  const shown = (id: string) => {
+    let v = viewHas.get(id);
+    if (v === undefined) {
+      v = viewIds.has(id) || view.tk.getPageWithElement(id) > 0;
+      viewHas.set(id, v);
+    }
+    return v;
+  };
+  try {
+    const a = elementsAt<{ notes?: string[]; measure?: string }>(midiTk, ms);
+    const notes = (a.notes || []).filter(shown);
+    // 小節：表示に出ていない（複数小節休符にまとめられた）ときは、表示中の楽譜で調べる
+    let measure = a.measure;
+    if (!measure || !shown(measure) || view.tk.getPageWithElement(measure) <= 0) measure = elementsAt<{ measure?: string }>(view.tk, ms).measure;
+    return { notes, measure };
+  } catch {
+    return elementsAt(view.tk, ms);
+  }
+}
+
+// ---------- 再生位置のバー（Newzik のように、経過時間・全体の長さ・ドラッグで移動） ----------
+
+let seekDragging = false;
+const fmtTime = (sec: number) => {
+  const t = Math.max(0, Math.round(sec));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+};
+
+/** 位置 s（楽譜上の秒）をバーに表示。時間は今のテンポでの実際の長さ */
+function showSeek(s: number) {
+  const tf = player.tempoFactor || 1;
+  const frac = player.duration ? Math.min(1, Math.max(0, s / player.duration)) : 0;
+  $('#time').textContent = fmtTime(s / tf);
+  $('#time-total').textContent = fmtTime(player.duration / tf);
+  $('#progress-fill').style.transform = `scaleX(${frac})`;
+  $('#progress-thumb').style.left = `${frac * 100}%`;
+  $('#progress').setAttribute('aria-valuetext', `${fmtTime(s / tf)} / ${fmtTime(player.duration / tf)}`);
+}
+
+/** 楽譜を開いたら、全体の長さを出しておく（再生データは手の空いたときに作る） */
+function prepareSeekSoon() {
+  const w = window as Window & { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number };
+  const run = () => {
+    if (!rec) return;
+    try {
+      preparePlayback();
+      showSeek(player.position);
+    } catch {
+      /* noop */
+    }
+  };
+  if (w.requestIdleCallback) w.requestIdleCallback(run, { timeout: 2000 });
+  else window.setTimeout(run, 300);
+}
+
+function setupSeekBar() {
+  const bar = $('#progress');
+  const tip = $('#seek-tip');
+  let target = 0;
+  const at = (x: number) => {
+    const r = bar.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (x - r.left) / r.width)) * player.duration;
+  };
+  const show = (sec: number) => {
+    target = sec;
+    showSeek(sec);
+    const tf = player.tempoFactor || 1;
+    const m = measureNumAt(sec * 1000);
+    tip.textContent = m ? `${m}小節 ・ ${fmtTime(sec / tf)}` : fmtTime(sec / tf);
+    tip.style.left = `${player.duration ? (sec / player.duration) * 100 : 0}%`;
+  };
+  bar.addEventListener('pointerdown', (e) => {
+    if (!rec) return;
+    preparePlayback();
+    if (!player.duration) return;
+    seekDragging = true;
+    bar.classList.add('dragging');
+    bar.setPointerCapture(e.pointerId);
+    tip.hidden = false;
+    show(at(e.clientX));
+    e.preventDefault();
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (seekDragging) show(at(e.clientX));
+  });
+  const end = (commit: boolean) => {
+    if (!seekDragging) return;
+    seekDragging = false;
+    bar.classList.remove('dragging');
+    tip.hidden = true;
+    if (commit) seekMs(target * 1000);
+    else showSeek(player.position);
+  };
+  bar.addEventListener('pointerup', () => end(true));
+  bar.addEventListener('pointercancel', () => end(false));
+  bar.addEventListener('keydown', (e) => {
+    if (!rec || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    preparePlayback();
+    seekMs((player.position + (e.key === 'ArrowLeft' ? -5 : 5)) * 1000);
+    e.preventDefault();
+    e.stopPropagation();
+  });
+}
+
+// ---------- ページ一覧（下に並ぶ小さなページ。タップでそのページへ） ----------
+
+let thumbsVersion = -1;
+let thumbUrls: string[] = [];
+let thumbObserver: IntersectionObserver | undefined;
+
+function setThumbs(on: boolean) {
+  settings.thumbs = on;
+  saveSettings();
+  $('#pn-thumbs').classList.toggle('active', on);
+  $('#pn-thumbs').setAttribute('aria-pressed', String(on));
+  renderThumbs();
+  // 楽譜の表示の高さが変わるので描き直す
+  requestAnimationFrame(() => {
+    if (rec) view.relayout();
+  });
+}
+
+function renderThumbs() {
+  const box = $('#thumbs');
+  const show = !!(settings.thumbs && rec && view.pageCount > 0);
+  box.hidden = !show;
+  if (!show) return;
+  if (thumbsVersion !== view.layoutVersion || box.childElementCount !== view.pageCount) {
+    thumbsVersion = view.layoutVersion;
+    thumbObserver?.disconnect();
+    thumbUrls.forEach((u) => URL.revokeObjectURL(u));
+    thumbUrls = [];
+    box.innerHTML = '';
+    // 見えてきたページから少しずつ作る（ページの多い曲でも開くのが遅くならないように）
+    thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const en of entries) {
+          const b = en.target as HTMLButtonElement;
+          if (!en.isIntersecting || b.dataset.done) continue;
+          b.dataset.done = '1';
+          const pg = parseInt(b.dataset.page!, 10);
+          const ver = thumbsVersion;
+          const w = window as Window & { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number };
+          const make = () => {
+            if (ver !== thumbsVersion) return;
+            const url = view.pageImage(pg);
+            thumbUrls.push(url);
+            const img = document.createElement('img');
+            img.alt = '';
+            img.src = url;
+            b.prepend(img);
+          };
+          if (w.requestIdleCallback) w.requestIdleCallback(make, { timeout: 1000 });
+          else window.setTimeout(make, 50);
+        }
+      },
+      { root: box, rootMargin: '0px 200px' },
+    );
+    for (let pg = 1; pg <= view.pageCount; pg++) {
+      const b = document.createElement('button');
+      b.dataset.page = String(pg);
+      b.setAttribute('aria-label', `${pg}ページ目`);
+      b.innerHTML = `<span>${pg}</span>`;
+      b.onclick = () => {
+        closePops();
+        view.goToPage(pg);
+        updatePageIndicator();
+      };
+      box.appendChild(b);
+      thumbObserver.observe(b);
+    }
+  }
+  markThumb();
+}
+
+function markThumb() {
+  if ($('#thumbs').hidden) return;
+  const cur = view.currentPage();
+  for (const b of $$<HTMLButtonElement>('#thumbs button')) {
+    const on = b.dataset.page === String(cur);
+    if (on !== b.classList.contains('cur')) {
+      b.classList.toggle('cur', on);
+      if (on) b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    }
   }
 }
 
@@ -1137,6 +1506,7 @@ function setTempoFactor(f: number, save = true) {
   player.setTempoFactor(tempoFactor);
   if (player.clickOnly) player.setClickOnly(currentBpm());
   updateTempoLabel();
+  if (!player.playing) showSeek(player.position);
   if (save && rec) scheduleSave();
 }
 
@@ -1271,7 +1641,7 @@ function timeOf(id: string): number {
 function seekMs(t: number) {
   player.seek(Math.max(0, t) / 1000);
   if (!player.playing) {
-    lastCursorMs = -1;
+    lastCursorMs = -1e9;
     updateCursor();
   }
 }
@@ -1797,6 +2167,12 @@ const omrQueue = new OmrQueue({
     } else status(`「${r.title}」の読み取りが終わりました（ライブラリから開けます）`);
   },
   onError: (r, message) => {
+    if (pendingJob(r)?.waiting) {
+      // 通信の問題：読んだページは保存済み。つながったら自動で続きから
+      notify(`「${r.title}」の読み取りを一時停止しました`, 'OMRサーバーにつながったら自動で続きから再開します');
+      status(`「${r.title}」：OMRサーバーにつながらないので待っています（つながったら自動で続きから再開します）`, { error: true });
+      return;
+    }
     notify(`「${r.title}」を読み取れませんでした`, message);
     status(`「${r.title}」：${message}`, { error: true });
   },
@@ -1860,8 +2236,8 @@ async function renderJobs() {
     row.className = `job ${j.state}${cur ? ' current' : ''}`;
     row.innerHTML = `<div class="job-head"><b>${esc(r.title)}</b><span>${esc(jobLabel(j))}</span></div>
       <div class="job-bar"><i style="transform:scaleX(${total ? done / total : 0})"></i></div>
-      <div class="job-detail">${esc(cur ? omrQueue.detail : j.state === 'error' ? j.message || '' : j.mode === 'fast' ? '速さ優先' : '精度優先')}</div>
-      <div class="job-actions">${j.state === 'error' ? `<button class="retry">${icon('repeat')}<span>もう一度</span></button>` : ''}<button class="cancel">${icon('x')}<span>取り消す</span></button></div>`;
+      <div class="job-detail">${esc(cur ? omrQueue.detail : j.state === 'error' || j.waiting ? j.message || '' : j.mode === 'fast' ? '速さ優先' : '精度優先')}</div>
+      <div class="job-actions">${j.state === 'error' || (j.waiting && !cur) ? `<button class="retry">${icon('repeat')}<span>${j.waiting ? '今すぐ再開' : 'もう一度'}</span></button>` : ''}<button class="cancel">${icon('x')}<span>取り消す</span></button></div>`;
     row.querySelector<HTMLButtonElement>('.cancel')!.onclick = async () => {
       if (!confirm(`「${r.title}」の読み取りを取り消しますか？（読み取った分も消えます）`)) return;
       await omrQueue.cancel(r.id);
@@ -2077,21 +2453,16 @@ function bindUi() {
 
   // 再生
   $('#btn-play').onclick = () => void togglePlay();
-  $('#progress').addEventListener('click', (e) => {
-    if (!rec || !player.duration) return;
-    preparePlayback();
-    const r = $('#progress').getBoundingClientRect();
-    seekMs(((e.clientX - r.left) / r.width) * player.duration * 1000);
-  });
+  setupSeekBar();
   $('#btn-stop').onclick = () => {
     player.stop();
     updatePlayButton();
     view.clearHighlight();
-    $('#time').textContent = '0:00';
+    showSeek(player.position);
   };
   $('#btn-rewind').onclick = () => {
     player.seek(player.loop.a ?? 0);
-    lastCursorMs = -1;
+    lastCursorMs = -1e9;
     updateCursor();
     view.goToPage(1);
   };
@@ -2130,6 +2501,13 @@ function bindUi() {
   $<HTMLInputElement>('#met-volume').value = String(settings.metVolume);
   $<HTMLSelectElement>('#met-beats').value = String(settings.clickBeats);
   $<HTMLInputElement>('#met-on').onchange = (e) => setMetronome((e.target as HTMLInputElement).checked);
+  $<HTMLInputElement>('#set-expressive').checked = settings.expressive;
+  $<HTMLInputElement>('#set-expressive').onchange = (e) => {
+    settings.expressive = (e.target as HTMLInputElement).checked;
+    saveSettings();
+    midiDirty = true;
+    if (player.playing) preparePlayback();
+  };
   $<HTMLInputElement>('#met-countin').onchange = (e) => {
     settings.countIn = (e.target as HTMLInputElement).checked;
     saveSettings();
@@ -2248,7 +2626,7 @@ function bindUi() {
     settings.keyBadge = (e.target as HTMLInputElement).checked;
     saveSettings();
     keyChipMi = -2;
-    lastCursorMs = -1;
+    lastCursorMs = -1e9;
     updateKeyChip();
     updateCursor();
     if (keyChipMi < 0) keyChipFromPage();
@@ -2401,6 +2779,8 @@ function bindUi() {
   $('#pn-next').onclick = () => turnPage(1);
   $('#pn-prev').onclick = () => turnPage(-1);
   $('#page-indicator').onclick = () => openJump();
+  $('#pn-thumbs').onclick = () => setThumbs(!settings.thumbs);
+  $('#pn-thumbs').classList.toggle('active', settings.thumbs);
   $('#mp-play').onclick = () => {
     $('#measure-pop').hidden = true;
     if (popMeasure) seekMs(popMeasure.start);

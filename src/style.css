@@ -647,10 +647,28 @@ dialog h3 { margin: 0 0 12px; font-size: 20px; letter-spacing: -0.01em; }
   z-index: 10;
 }
 #transport .spacer { flex: 1; }
-#progress { position: absolute; left: 18px; right: 18px; top: -1px; height: 14px; transform: translateY(-50%); cursor: pointer; display: flex; align-items: center; }
-#progress::before { content: ''; position: absolute; left: 0; right: 0; height: 3px; border-radius: 3px; background: var(--line-strong); }
-#progress-fill { position: absolute; left: 0; right: 0; height: 3px; border-radius: 3px; background: var(--grad); transform-origin: left; transform: scaleX(0); }
-#progress:hover::before, #progress:hover #progress-fill { height: 5px; }
+#transport { flex-direction: column; align-items: stretch; row-gap: 0; }
+#tp-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+/* 再生位置のバー（経過時間・全体の長さ・ドラッグで移動） */
+#seek-row { display: flex; align-items: center; gap: 10px; padding: 0 6px 2px; }
+#seek-row .time { display: inline !important; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 34px; margin: 0; }
+#seek-row #time { text-align: right; }
+#progress { position: relative; flex: 1; height: 26px; cursor: pointer; display: flex; align-items: center; touch-action: none; -webkit-user-select: none; user-select: none; }
+#progress::before { content: ''; position: absolute; left: 0; right: 0; height: 4px; border-radius: 4px; background: var(--line-strong); }
+#progress-fill { position: absolute; left: 0; right: 0; height: 4px; border-radius: 4px; background: var(--grad); transform-origin: left; transform: scaleX(0); }
+#progress-thumb { position: absolute; left: 0; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.1); transition: transform 0.15s var(--ease); }
+#progress.dragging #progress-thumb { transform: scale(1.3); }
+#seek-tip { position: absolute; bottom: 26px; transform: translateX(-50%); background: rgba(20, 20, 28, 0.88); color: #fff; font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 9px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+/* ページ一覧（下に並ぶ小さなページ） */
+#thumbs { display: flex; gap: 10px; overflow-x: auto; overscroll-behavior: contain; padding: 8px 14px 10px; margin: 0 auto 6px; width: min(880px, calc(100% - 20px)); background: var(--surface); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--sh-2, var(--sh-3)); scrollbar-width: none; flex: none; }
+#thumbs::-webkit-scrollbar { display: none; }
+#thumbs button { flex: none; padding: 0; min-height: 0; width: 56px; height: 76px; border-radius: 4px; background: #fff; border: 1px solid var(--line-strong); overflow: hidden; position: relative; }
+#thumbs button img { width: 100%; height: 100%; object-fit: contain; display: block; }
+#thumbs button span { position: absolute; right: 2px; bottom: 1px; font-size: 10px; color: #667; background: rgba(255, 255, 255, 0.85); border-radius: 4px; padding: 0 3px; }
+#thumbs button.cur { outline: 2.5px solid var(--accent); outline-offset: 1px; }
+#pn-thumbs.active { background: rgba(255, 255, 255, 0.2); }
+body:has(#empty:not([hidden])) #thumbs { display: none; }
+body.focus #thumbs { display: none; }
 #btn-play.play {
   width: 50px;
   height: 50px;
@@ -873,7 +891,10 @@ body.focus #toolbar, body.focus #transport { display: none; }
   #btn-edit { display: none; }
   .ibtn { width: 40px; }
   .hide-phone { display: none !important; }
-  #transport { width: calc(100% - 12px); margin-bottom: calc(6px + env(safe-area-inset-bottom)); padding: 6px; gap: 0; border-radius: 20px; }
+  #transport { width: calc(100% - 12px); margin-bottom: calc(6px + env(safe-area-inset-bottom)); padding: 4px 6px 6px; border-radius: 20px; }
+  #tp-row { gap: 0; }
+  #thumbs { width: calc(100% - 12px); margin-bottom: 4px; padding: 6px 10px 8px; }
+  #thumbs button { width: 44px; height: 60px; }
   #btn-play.play { width: 48px; height: 48px; }
   .tempo-chip { padding: 6px 10px !important; }
   .tempo-chip #tempo-label { font-size: 14px; }
@@ -926,7 +947,7 @@ body.focus #toolbar, body.focus #transport { display: none; }
 
 /* 楽譜を開いていないとき（ホーム）は楽譜用の操作を隠す */
 body:has(#empty:not([hidden])) :is(#view-part, #transpose, #btn-zoom-in, #btn-zoom-out, #btn-panel, #btn-edit, #btn-compare, #btn-check, .tb-sep, #btn-view) { display: none !important; }
-body:has(#empty:not([hidden])) :is(#btn-rewind, #btn-tapplay, #btn-stop, #btn-play, #time, #btn-loop-a, #btn-loop-b, #btn-harmony, #progress) { display: none !important; }
+body:has(#empty:not([hidden])) :is(#btn-rewind, #btn-tapplay, #btn-stop, #btn-play, #time, #btn-loop-a, #btn-loop-b, #btn-harmony, #progress, #seek-row) { display: none !important; }
 :root[data-theme='dark'] #page-nav { background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.4); }
 
 /* ---------- 今の調 ---------- */
